@@ -11,7 +11,8 @@
       "depends_on": [],
       "gates": [
         "g-index-syntax",
-        "g-index-tests"
+        "g-index-tests",
+        "g-ps-selftest"
       ]
     }
   ],
@@ -27,6 +28,12 @@
       "id": "g-index-tests",
       "title": "配置归一与模型正则单测",
       "cmd": "node --test test/smoke.mjs",
+      "expect": "exit0"
+    },
+    {
+      "id": "g-ps-selftest",
+      "title": "SMTC 脚本自检：标题解析与 WASAPI 会话探测",
+      "cmd": "node test/check-smtc-selftest.mjs",
       "expect": "exit0"
     }
   ],

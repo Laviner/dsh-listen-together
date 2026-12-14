@@ -74,9 +74,12 @@ test/smoke.mjs        单元 + 契约测试
 ```powershell
 node --check index.js
 node test/smoke.mjs
+node test/check-smtc-selftest.mjs
 python scripts/audio_ring.py --self-test
 powershell -NoProfile -ExecutionPolicy Bypass -File scripts/smtc_now.ps1
 ```
+
+`smtc_now.ps1` 正常输出一行 JSON：`active`、`source`（`smtc`/`window`/`none`）、`app`、`title`、`artist`、`album`、`status`、`position_sec`、`duration_sec`、`confidence`。没在播放时输出 `{"active":false,...}` 并带 `audio_unavailable_reason`，退出码仍是 0。
 
 ## 许可
 
