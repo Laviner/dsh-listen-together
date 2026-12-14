@@ -1,10 +1,12 @@
-# s5 本机验证记录（rev 11，2026-12-15）
+# s5 本机验证记录（rev 11 历史；当前规则见 s6）
+
+本文记录 rev 11 的实跑与门控原文。rev 12 起投递规则已改成「reader 路由直接给 WAV 路径」，当前行为以 `docs/s6-profile-e2e.md` 与 README 为准；下文「能力门控」一节保留原文作为历史。
 
 环境：Windows 11（10.0.26300），系统默认端点 SAMSUNG (NVIDIA High Definition Audio) 回环 48 kHz / 8 ch，DSH 0.3.0-rc.1，Python 3.15.2 + pyaudiowpatch 0.2.12.9。
 
 ## 单测
 
-`PYTHON=C:/Python315/python.exe node --test test/smoke.mjs`：**33 tests / 33 pass**。
+`PYTHON=<解释器路径> node --test test/smoke.mjs`：**33 tests / 33 pass**。
 
 - 公开工具 schema：`action: listen|stop|status`、`mode: once|continuous`、`seconds 5..30`、`interval_s 15..60`、`max_rounds 1..50`，`required: ['action']`，`additionalProperties: false`。配置里不再有 `continuous` / `continuousMaxSteers`。
 - 能力门控：`audioReadProviders` 默认 `['antigravity']`；`planDelivery` 要求“模型接受音频输入（目录 `inputModalities` 优先，缺答案才看 `audioModelPatterns`）且路由可读二进制音频”同时成立才给 `audio/path`。id 命中正则但路由不在白名单（如 `openai/gemini-4-neon`）→ `mode: caption`、`reason: route_cannot_read_audio`、`audio: null`、无路径泄露；工具级用例同时断言 `captureFn` 只收到 `wantAudio: false` 且不装续听循环。
@@ -28,8 +30,8 @@
 
 ### Apple Music 单独播放（场景 `am`）
 
-- 负例 `openai/gemini-4-neon`：`mode: caption`、`reason: route_cannot_read_audio`、`audio: null`、`service_started: false`，文本只有 `孽缘 - 邱比 — 大放（进度 2:56/4:55）` 与原因。
-- 正例 `antigravity/gemini-4-neon`：`ok: true`、`mode: audio`、`delivery.reason: pattern_match`；曲目 `孽缘 - 邱比 — 大放`（`source: smtc, status: playing`）；WAV 960,044 B（数据 960,000 B）、48 kHz / 2 ch / 16-bit / 5.00 s、峰值比 **0.3754**。
+- 负例 `openai/gemini-4-neon`：`mode: caption`、`reason: route_cannot_read_audio`、`audio: null`、`service_started: false`，文本只有 `示例曲目 - 示例歌手 — 示例专辑（进度 2:56/4:55）` 与原因。
+- 正例 `antigravity/gemini-4-neon`：`ok: true`、`mode: audio`、`delivery.reason: pattern_match`；曲目 `示例曲目 - 示例歌手 — 示例专辑`（`source: smtc, status: playing`）；WAV 960,044 B（数据 960,000 B）、48 kHz / 2 ch / 16-bit / 5.00 s、峰值比 **0.3754**。
 - 证据：`evidence/rev11-am-2026-12-14-19-34-15.json`、`evidence/rev11-am-2026-12-14-19-34-15.wav`。
 
 ### Chrome 单独播放（场景 `chrome`）

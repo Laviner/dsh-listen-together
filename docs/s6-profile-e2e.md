@@ -5,7 +5,7 @@
 ## 安装与生效
 
 - 安装方式：`plugin_manager install_bundle` 以绝对路径安装，profile 里落成 link：
-  - `C:\Users\vSKR\.dsh\profiles\desktop\package.json` 依赖 `"@local/dsh-listen-together": "link:C:/Users/vSKR/Documents/deepseek-harness/default-workspace/dsh-listen-together"`，bundle 列表 45 项含 `@local/dsh-listen-together`。
+  - `C:\Users\<user>\.dsh\profiles\desktop\package.json` 依赖 `"@local/dsh-listen-together": "link:C:/Users/<user>/Documents/deepseek-harness/default-workspace/dsh-listen-together"`，bundle 列表 45 项含 `@local/dsh-listen-together`。
   - 文件合法 JSON、无 BOM；`cordis.patch.yml` 未改、无 BOM。
 - 生效：`plugin_manager set_plugin include:listen-together` 返回 `application: applied`，热重载即时可用；正式重启 DSH 后配置仍在 profile 里，`listen_now` 照常出现。
 - 提示层验证：安装后每轮出现 `现在在放：<歌名> - <歌手>`（`injectHintOnListen` 默认开）。
@@ -15,9 +15,9 @@
 子代理 `hear-test-1`（provider antigravity，model gemini-4-hydrogen）执行 `listen_now`（`action=listen`、`mode=once`、`seconds=20`）：
 
 - 返回值：`ok: true`、`mode: path`、`delivery.reason: route_reader`。
-- 曲目：`Salvatore — Lana Del Rey`，`AppleInc.AppleMusicWin_nzyj5cx40ttqa!App`，进度 3:22/4:41，`source: smtc`，`confidence: high`。
+- 曲目：`示例曲目 — 示例歌手`，`AppleInc.AppleMusicWin_nzyj5cx40ttqa!App`，进度 3:22/4:41，`source: smtc`，`confidence: high`。
 - 音频：20 秒 WAV，`bytes: 3840000`（960000 采样/声道，48 kHz、16-bit、立体声，2 声道），`peak: 0.3430`。
-- 路径：`C:\Users\vSKR\AppData\Local\Temp\dsh-win-bash-262024-90f44245\dsh-listen-together\clip-20261215-043940-558404.wav`。
+- 路径：`C:\Users\<user>\AppData\Local\Temp\dsh-win-bash-262024-90f44245\dsh-listen-together\clip-20261215-043940-558404.wav`。
 
 模型用其自带 `read_file` 打开该 WAV 后描述：
 

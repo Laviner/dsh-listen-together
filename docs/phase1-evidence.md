@@ -22,26 +22,26 @@
 
 ```json
 [
-  {"elapsed": 586, "json": {"active": true, "source": "smtc", "app": "Chrome.127.0.0.1_layer.html.ltchromeeve2.Default", "app_id": "Chrome.127.0.0.1_layer.html.ltchromeeve2.Default", "title": "晴天", "artist": "周杰伦", "album": "叶惠美", "status": "playing", "position_sec": 0.093, "duration_sec": 40, "confidence": "high", "trace": [{"name": "smtc-init", "ms": 90}, {"name": "smtc-sessions", "ms": 96}, {"name": "smtc-done", "ms": 123}, {"name": "write", "ms": 124}]}},
-  {"elapsed": 529, "json": {"active": true, "source": "smtc", "app": "Chrome.127.0.0.1_layer.html.ltchromeeve2.Default", "title": "晴天", "artist": "周杰伦", "status": "playing", "duration_sec": 40}},
-  {"elapsed": 594, "json": {"active": true, "source": "smtc", "app": "Chrome.127.0.0.1_layer.html.ltchromeeve2.Default", "title": "晴天", "artist": "周杰伦", "status": "playing", "duration_sec": 40}}
+  {"elapsed": 586, "json": {"active": true, "source": "smtc", "app": "Chrome.127.0.0.1_layer.html.ltchromeeve2.Default", "app_id": "Chrome.127.0.0.1_layer.html.ltchromeeve2.Default", "title": "测试曲目", "artist": "测试歌手", "album": "叶惠美", "status": "playing", "position_sec": 0.093, "duration_sec": 40, "confidence": "high", "trace": [{"name": "smtc-init", "ms": 90}, {"name": "smtc-sessions", "ms": 96}, {"name": "smtc-done", "ms": 123}, {"name": "write", "ms": 124}]}},
+  {"elapsed": 529, "json": {"active": true, "source": "smtc", "app": "Chrome.127.0.0.1_layer.html.ltchromeeve2.Default", "title": "测试曲目", "artist": "测试歌手", "status": "playing", "duration_sec": 40}},
+  {"elapsed": 594, "json": {"active": true, "source": "smtc", "app": "Chrome.127.0.0.1_layer.html.ltchromeeve2.Default", "title": "测试曲目", "artist": "测试歌手", "status": "playing", "duration_sec": 40}}
 ]
 ```
 
 门 `g-ps-selftest` 同一路径的断言（`node test/check-smtc-selftest.mjs`，2026-12-14 18:24）：
 
 ```json
-{"ok": true, "evidence": {"browser": {"browser": "C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe", "port": 38720, "elapsed": 572, "json": {"active": true, "source": "smtc", "title": "晴天", "artist": "周杰伦", "status": "playing"}}, "window": {"elapsed": 697, "json": {"source": "window", "title": "晴天", "artist": "周杰伦"}}, "idle": {"elapsed": 614, "json": {"active": false, "audio_unavailable_reason": "no_playing_session"}}}}
+{"ok": true, "evidence": {"browser": {"browser": "C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe", "port": 38720, "elapsed": 572, "json": {"active": true, "source": "smtc", "title": "测试曲目", "artist": "测试歌手", "status": "playing"}}, "window": {"elapsed": 697, "json": {"source": "window", "title": "测试曲目", "artist": "测试歌手"}}, "idle": {"elapsed": 614, "json": {"active": false, "audio_unavailable_reason": "no_playing_session"}}}}
 ```
 
-窗口回退（`test/play-tone.ps1` 屏幕外窗口，标题「晴天 - 周杰伦」）697 毫秒；空闲 614 毫秒、`active=false`。三条都在 800 毫秒预算内。
+窗口回退（`test/play-tone.ps1` 屏幕外窗口，标题「测试曲目 - 测试歌手」）697 毫秒；空闲 614 毫秒、`active=false`。三条都在 800 毫秒预算内。
 
 ## 2. 真实回环切片（环形缓冲）
 
 浏览器正在播放同一音源时，`GET /snapshot?seconds=5`：
 
 ```json
-{"status": 200, "ms": 2.4, "body": {"path": "C:\\Users\\vSKR\\AppData\\Local\\Temp\\dsh-listen-together\\clip-20261214-181839-579464.wav", "seconds": 5.0, "bytes": 160000, "sample_rate": 16000, "channels": 1, "rms_dbfs": -12.12, "peak_dbfs": -8.73, "peak": 0.3662, "ok": true, "source": "loopback", "audio_unavailable_reason": null}}
+{"status": 200, "ms": 2.4, "body": {"path": "C:\\Users\\<user>\\AppData\\Local\\Temp\\dsh-listen-together\\clip-20261214-181839-579464.wav", "seconds": 5.0, "bytes": 160000, "sample_rate": 16000, "channels": 1, "rms_dbfs": -12.12, "peak_dbfs": -8.73, "peak": 0.3662, "ok": true, "source": "loopback", "audio_unavailable_reason": null}}
 ```
 
 落盘文件 160044 字节，头 `RIFF/WAVE`、PCM、1 声道、16000 Hz、16 bit、5 秒。

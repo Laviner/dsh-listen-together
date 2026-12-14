@@ -51,5 +51,27 @@
       }
     }
   ],
-  "edges": []
+  "edges": [],
+  "planLinks": {
+    "c1d747f1": {
+      "s1-scaffold": [
+        "dsh-listen-together.dsh-listen-together"
+      ],
+      "s2-smtc": [
+        "dsh-listen-together.dsh-listen-together"
+      ],
+      "s3-ring-buffer": [
+        "dsh-listen-together.dsh-listen-together"
+      ],
+      "s4-dsh-plugin": [
+        "dsh-listen-together.dsh-listen-together"
+      ],
+      "s5-local-verify": [
+        "dsh-listen-together.dsh-listen-together"
+      ],
+      "s6-profile-e2e": [
+        "dsh-listen-together.dsh-listen-together"
+      ]
+    }
+  }
 }

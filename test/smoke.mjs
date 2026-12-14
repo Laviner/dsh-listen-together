@@ -65,12 +65,12 @@ test('python candidates put config first and dedupe', () => {
 test('smtc output tolerates console noise and takes the last record', () => {
   const out = [
     'XamlObjectReader warning: something',
-    '{"active":true,"source":"smtc","title":"晴天","artist":"周杰伦","status":"playing","position_sec":134,"duration_sec":269}',
+    '{"active":true,"source":"smtc","title":"测试曲目","artist":"测试歌手","status":"playing","position_sec":134,"duration_sec":269}',
     '',
   ].join('\r\n')
   const track = parseSmtcOutput(out)
-  assert.equal(track.title, '晴天')
-  assert.equal(formatTrackLine(track), '晴天 - 周杰伦（进度 2:14/4:29）')
+  assert.equal(track.title, '测试曲目')
+  assert.equal(formatTrackLine(track), '测试曲目 - 测试歌手（进度 2:14/4:29）')
   assert.equal(formatTrackLine(parseSmtcOutput('{"active":false}')), '')
   assert.equal(parseSmtcOutput('garbage'), null)
 })
@@ -117,8 +117,8 @@ test('capture service starts, answers /status and dies on stop', async () => {
 })
 
 test('playing track becomes exactly one stable hint line', () => {
-  assert.equal(hintLine({ active: true, title: '晴天', artist: '周杰伦' }), '现在在放：晴天 - 周杰伦')
-  assert.equal(hintLine({ active: true, title: '晴天' }), '现在在放：晴天')
+  assert.equal(hintLine({ active: true, title: '测试曲目', artist: '测试歌手' }), '现在在放：测试曲目 - 测试歌手')
+  assert.equal(hintLine({ active: true, title: '测试曲目' }), '现在在放：测试曲目')
   assert.equal(hintLine({ active: false }), '')
   assert.equal(hintLine(null), '')
 })
@@ -167,7 +167,6 @@ test('an unsupported route never receives the audio path', async () => {
   assert.match(composed.text, /不支持音频输入/)
 })
 
-// --- session-level continuous state machine -------------------------------
 
 function testAgent(steered, inbox = { nextTurn: [], nextStep: [] }) {
   return { steer: (message) => steered.push(message), inbox }
@@ -184,7 +183,7 @@ function testCtxWithStop() {
   return { ctx, handler: () => handler }
 }
 
-const playing = (title = '晴天', artist = '周杰伦') => ({ active: true, source: 'smtc', title, artist, status: 'playing' })
+const playing = (title = '测试曲目', artist = '测试歌手') => ({ active: true, source: 'smtc', title, artist, status: 'playing' })
 
 test('a session that never started continuous listen never steers', async () => {
   const state = { settings: normalizeConfig({}), continuousSessions: new Map() }
@@ -211,7 +210,7 @@ test('continuous waits interval_s then steers one fresh listening step', async (
   assert.equal(steered.length, 1)
   assert.equal(steered[0].source.kind, 'plugin:listen-together:continuous')
   assert.match(steered[0].content[0].text, /伴听续听第 1\/3 轮/)
-  assert.match(steered[0].content[0].text, /晴天 - 周杰伦/)
+  assert.match(steered[0].content[0].text, /测试曲目 - 测试歌手/)
   assert.match(steered[0].content[0].text, /mode: continuous/, 'the hint names the fetch call that keeps the loop armed')
   assert.match(steered[0].content[0].text, /seconds: 10/)
   assert.equal(session.rounds, 1)
@@ -219,7 +218,7 @@ test('continuous waits interval_s then steers one fresh listening step', async (
 })
 
 test('a track change wakes the wait early', async () => {
-  const tracks = [playing('晴天'), playing('晴天'), playing('七里香'), playing('七里香')]
+  const tracks = [playing('测试曲目'), playing('测试曲目'), playing('第二首'), playing('第二首')]
   let i = 0
   const state = { settings: normalizeConfig({}), continuousSessions: new Map() }
   const { ctx, handler } = testCtxWithStop()
@@ -232,7 +231,7 @@ test('a track change wakes the wait early', async () => {
   const waited = Date.now() - started
   assert.equal(steered.length, 1)
   assert.ok(waited < 1000, `track change should wake before the interval, waited ${waited} ms`)
-  assert.match(steered[0].content[0].text, /七里香/)
+  assert.match(steered[0].content[0].text, /第二首/)
   session.disarm()
 })
 
@@ -334,7 +333,7 @@ test('a once call ends a loop this session had armed earlier', async () => {
   const state = {
     settings, continuousSessions: new Map(), service: null, python: null, lastStatus: null,
     readTrackFn: async () => playing(),
-    captureFn: async () => ({ ok: true, track: playing(), audio: { path: 'C:/tmp/slice.wav', peak: 0.2, seconds: 5 }, text: '已切出最近 5 秒。' }),
+    captureFn: async () => ({ ok: true, track: playing(), audio: { path: 'slice/slice.wav', peak: 0.2, seconds: 5 }, text: '已切出最近 5 秒。' }),
   }
   const agent = testAgent([])
   const tool = listenNowTool(state, { get: () => null }, {})
@@ -368,7 +367,7 @@ test('listen action=listen mode=continuous arms a session loop the public tool c
   const state = {
     settings, continuousSessions: new Map(), service: null, python: null, lastStatus: null,
     readTrackFn: async () => playing(),
-    captureFn: async () => ({ ok: true, track: playing(), audio: { path: 'C:/tmp/slice.wav', peak: 0.2, seconds: 10 }, text: '已切出最近 10 秒。' }),
+    captureFn: async () => ({ ok: true, track: playing(), audio: { path: 'slice/slice.wav', peak: 0.2, seconds: 10 }, text: '已切出最近 10 秒。' }),
   }
   const steered = []
   const agent = testAgent(steered)
@@ -394,7 +393,7 @@ test('public tool + turn-stopping: two full listen rounds, tool fetches keep the
     readTrackFn: async () => playing(),
     captureFn: async () => {
       captures += 1
-      return { ok: true, track: playing(), audio: { path: `C:/tmp/slice-${captures}.wav`, peak: 0.2, seconds: 10 }, text: `已切出第 ${captures} 段 10 秒。` }
+      return { ok: true, track: playing(), audio: { path: `slice/slice-${captures}.wav`, peak: 0.2, seconds: 10 }, text: `已切出第 ${captures} 段 10 秒。` }
     },
   }
   const steered = []
@@ -425,7 +424,7 @@ test('public tool + turn-stopping: two full listen rounds, tool fetches keep the
   const fetch1 = await tool.execute({ action: 'listen', mode: 'continuous', seconds: hintSeconds }, exec)
   assert.equal(fetch1.ok, true)
   assert.equal(fetch1.mode, 'path')
-  assert.equal(fetch1.audio.path, 'C:/tmp/slice-2.wav')
+  assert.equal(fetch1.audio.path, 'slice/slice-2.wav')
   assert.equal(state.continuousSessions.get(agent), session, 'the fetch keeps the same session object')
   assert.equal(session.armed, true)
   assert.equal(session.rounds, 1, 'a continuous fetch must not reset accumulated rounds')
@@ -440,7 +439,7 @@ test('public tool + turn-stopping: two full listen rounds, tool fetches keep the
   assert.equal(session.rounds, 2)
   const fetch2 = await tool.execute({ action: 'listen', mode: 'continuous', seconds: hintSeconds }, exec)
   assert.equal(fetch2.ok, true, 'the last steered step still receives its audio slice')
-  assert.equal(fetch2.audio.path, 'C:/tmp/slice-3.wav')
+  assert.equal(fetch2.audio.path, 'slice/slice-3.wav')
   assert.equal(fetch2.continuous.armed, false)
   assert.equal(fetch2.continuous.exhausted, true)
   assert.equal(session.rounds, 2, 'the post-cap fetch must not reopen or reset the loop')
@@ -470,7 +469,7 @@ test('explicit once still ends an armed loop while a continuous fetch keeps it a
   const state = {
     settings, continuousSessions: new Map(), service: null, python: null, lastStatus: null,
     readTrackFn: async () => playing(),
-    captureFn: async () => ({ ok: true, track: playing(), audio: { path: 'C:/tmp/slice.wav', peak: 0.2, seconds: 10 }, text: '已切出。' }),
+    captureFn: async () => ({ ok: true, track: playing(), audio: { path: 'slice/slice.wav', peak: 0.2, seconds: 10 }, text: '已切出。' }),
   }
   const steered = []
   const agent = testAgent(steered)
@@ -491,7 +490,7 @@ test('a route matched by pattern but without a binary audio reader gets only the
   const calls = []
   const state = {
     settings, continuousSessions: new Map(), service: null, python: null, lastStatus: null,
-    captureFn: async ({ wantAudio }) => { calls.push(wantAudio); return { ok: true, track: playing(), audio: wantAudio ? { path: 'C:/tmp/should-not-exist.wav', peak: 0.2, seconds: 10 } : null, text: '晴天 - 周杰伦' } },
+    captureFn: async ({ wantAudio }) => { calls.push(wantAudio); return { ok: true, track: playing(), audio: wantAudio ? { path: 'slice/should-not-exist.wav', peak: 0.2, seconds: 10 } : null, text: '测试曲目 - 测试歌手' } },
   }
   const agent = testAgent([])
   const tool = listenNowTool(state, { get: () => null }, {})
@@ -511,32 +510,32 @@ test('a route matched by pattern but without a binary audio reader gets only the
 test('captureSnapshot skips the service when only text is wanted', async () => {
   const state = { settings: normalizeConfig({}), service: null, python: null, lastStatus: null }
   const result = await captureSnapshot(state, 20, {
-    readTrackFn: async () => ({ active: true, source: 'smtc', title: '晴天', artist: '周杰伦', status: 'playing', position_sec: 12, duration_sec: 269 }),
+    readTrackFn: async () => ({ active: true, source: 'smtc', title: '测试曲目', artist: '测试歌手', status: 'playing', position_sec: 12, duration_sec: 269 }),
   }, { wantAudio: false })
   assert.equal(result.ok, true)
   assert.equal(result.audio, null)
-  assert.match(result.text, /晴天 - 周杰伦/)
+  assert.match(result.text, /测试曲目 - 测试歌手/)
   assert.equal(state.service, null, 'no service was started for a text-only read')
 })
 
 test('caption delivery hides the audio path and names the route reason', async () => {
   const settings = normalizeConfig({})
-  const track = { active: true, source: 'smtc', title: '晴天', artist: '周杰伦', position_sec: 12, duration_sec: 269 }
+  const track = { active: true, source: 'smtc', title: '测试曲目', artist: '测试歌手', position_sec: 12, duration_sec: 269 }
   const delivery = planDelivery({ modelId: 'deepseek-v4.1-flash', patterns: settings.audioModelPatterns, provider: 'deepseek', modalities: ['text'] })
   const composed = await composeSnapshot({ ok: false, track, audio: null, error: 'audio_unavailable', text: '拿不到音频。' }, delivery, { settings }, {})
   assert.equal(composed.mode, 'caption')
   assert.equal(composed.audio, null)
-  assert.match(composed.text, /晴天 - 周杰伦/)
+  assert.match(composed.text, /测试曲目 - 测试歌手/)
   assert.match(composed.text, /不支持音频输入/)
 })
 
 test('reader delivery keeps the path and tells the model to open it', async () => {
   const settings = normalizeConfig({})
-  const track = { active: true, source: 'smtc', title: '晴天', artist: '周杰伦' }
+  const track = { active: true, source: 'smtc', title: '测试曲目', artist: '测试歌手' }
   const delivery = planDelivery({ modelId: 'gemini-4-neon', patterns: settings.audioModelPatterns, provider: 'antigravity' })
-  const composed = await composeSnapshot({ ok: true, track, audio: { path: 'C:/tmp/slice.wav', peak: 0.2, seconds: 20 }, text: '已切出最近 20 秒。' }, delivery, { settings }, {})
+  const composed = await composeSnapshot({ ok: true, track, audio: { path: 'slice/slice.wav', peak: 0.2, seconds: 20 }, text: '已切出最近 20 秒。' }, delivery, { settings }, {})
   assert.equal(composed.mode, 'path')
-  assert.equal(composed.audio.path, 'C:/tmp/slice.wav')
+  assert.equal(composed.audio.path, 'slice/slice.wav')
   assert.match(composed.text, /read_file/)
   assert.match(composed.text, /antigravity/)
 })
@@ -565,7 +564,7 @@ test('apply registers one tool, the hint seam and the continuous seam', () => {
 
 test('an injected hint rides before the current user message exactly once', async () => {
   const settings = normalizeConfig({})
-  const state = { settings, lastHint: '', trackCache: { at: Date.now(), track: { active: true, title: '晴天', artist: '周杰伦' } } }
+  const state = { settings, lastHint: '', trackCache: { at: Date.now(), track: { active: true, title: '测试曲目', artist: '测试歌手' } } }
   let captured = null
   const ctx = { on: (event, handler) => { if (event === 'agent/pre-step') captured = handler; return () => {} } }
   attachTurnHint(ctx, state)
@@ -575,7 +574,7 @@ test('an injected hint rides before the current user message exactly once', asyn
   assert.equal(first.kind, 'enter')
   assert.equal(first.messages.length, 2)
   assert.equal(first.messages[0].source.kind, 'plugin:listen-together')
-  assert.match(first.messages[0].content[0].text, /晴天 - 周杰伦/)
+  assert.match(first.messages[0].content[0].text, /测试曲目 - 测试歌手/)
   assert.equal(first.messages[1].source.kind, 'user')
   const second = await captured({ signal: { aborted: false }, turn: 2 }, async () => decision)
   assert.equal(second.messages.length, 1, 'unchanged track must not inject twice')

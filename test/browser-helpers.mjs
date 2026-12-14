@@ -12,10 +12,13 @@ export const sleep = (ms) => new Promise((done) => setTimeout(done, ms))
 
 export function findPython() {
   // The WindowsApps alias for python is a stub that fails spawn with UNKNOWN,
-  // so prefer real interpreters before falling back to PATH lookup.
-  const candidates = [process.env.PYTHON, 'C:\\Python315\\python.exe', 'C:\\Python313\\python.exe', 'C:\\Python312\\python.exe']
-  const existing = candidates.find((candidate) => candidate && existsSync(candidate))
-  return existing || 'python'
+  // so probe the env override and PATH before falling back to the bare name.
+  for (const candidate of [process.env.PYTHON, process.env.DSH_LISTEN_PYTHON, 'python']) {
+    if (!candidate) continue
+    const probe = spawnSync(candidate, ['-c', 'import pyaudiowpatch'], { windowsHide: true, stdio: 'ignore' })
+    if (probe.status === 0) return candidate
+  }
+  return 'python'
 }
 
 export function findBrowser() {

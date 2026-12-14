@@ -32,6 +32,11 @@ const DEFAULTS = {
   audioReadProviders: ['antigravity'],
 }
 
+const PROCESS_TIMEOUT_MS = 15_000
+const SERVICE_START_TIMEOUT_MS = 12_000
+const PYTHON_PROBE_TIMEOUT_MS = 8_000
+const TASKKILL_TIMEOUT_MS = 8_000
+
 export function apply(ctx, config = {}) {
   const settings = normalizeConfig(config)
   if (!settings.enabled) return
@@ -58,10 +63,6 @@ export function apply(ctx, config = {}) {
     void stopCaptureService(state)
   }
 }
-
-// ---------------------------------------------------------------------------
-// Config
-// ---------------------------------------------------------------------------
 
 /**
  * Validate deployment config once, at load, so a bad port or pattern fails the
@@ -125,10 +126,6 @@ function integerInRange(value, min, max, field) {
   return number
 }
 
-// ---------------------------------------------------------------------------
-// Python discovery
-// ---------------------------------------------------------------------------
-
 /**
  * Ordered interpreter candidates: configured path, env override, PATH names,
  * the py launcher, then the usual Windows install roots.
@@ -148,9 +145,6 @@ export function pythonCandidates(settings, env = process.env) {
   add(env.DSH_LISTEN_PYTHON)
   add('python')
   add('py', ['-3'])
-  for (const root of ['C:/Python315/python.exe', 'C:/Python314/python.exe', 'C:/Python313/python.exe', 'C:/Python312/python.exe']) {
-    add(root)
-  }
   return list
 }
 
@@ -171,16 +165,12 @@ export function findPython(settings, probe = probePython) {
 
 function probePython(candidate) {
   const result = spawnSync(candidate.command, [...candidate.args, '-c', 'import pyaudiowpatch, numpy'], {
-    timeout: 8000,
+    timeout: PYTHON_PROBE_TIMEOUT_MS,
     windowsHide: true,
     stdio: 'ignore',
   })
   return result.status === 0
 }
-
-// ---------------------------------------------------------------------------
-// SMTC track lookup
-// ---------------------------------------------------------------------------
 
 /**
  * Parse the one-line JSON printed by scripts/smtc_now.ps1. Tolerates stray
@@ -235,7 +225,7 @@ function formatClock(seconds) {
 export async function readTrack(settings, run = runProcess) {
   try {
     const { stdout } = await run(POWERSHELL, ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', SMTC_SCRIPT], {
-      timeoutMs: Math.min(15000, settings.requestTimeoutMs * 4),
+      timeoutMs: Math.min(PROCESS_TIMEOUT_MS, settings.requestTimeoutMs * 4),
       windowsHide: true,
     })
     return parseSmtcOutput(stdout)
@@ -256,7 +246,7 @@ function runProcess(command, args, options = {}) {
         // The process may already be gone.
       }
       reject(new Error(`listen-together: ${path.basename(command)} timed out`))
-    }, options.timeoutMs ?? 15000)
+    }, options.timeoutMs ?? PROCESS_TIMEOUT_MS)
     child.stdout.on('data', (chunk) => {
       stdout += chunk
     })
@@ -274,10 +264,6 @@ function runProcess(command, args, options = {}) {
     })
   })
 }
-
-// ---------------------------------------------------------------------------
-// Model and delivery planning
-// ---------------------------------------------------------------------------
 
 /**
  * Whether a model id may receive audio, by configurable regex only. New audio
@@ -325,10 +311,6 @@ export function planDelivery({ modelId = '', patterns = [], provider = '', modal
   return { mode: 'caption', transport: 'none', provider, model: modelId, reason }
 }
 
-// ---------------------------------------------------------------------------
-// Capture service lifecycle
-// ---------------------------------------------------------------------------
-
 /**
  * Spawn scripts/audio_ring.py --service and wait until /status answers.
  * Reuses a live process; a dead one is replaced.
@@ -348,7 +330,7 @@ export async function startCaptureService(state) {
   if (settings.fallbackMic) args.push('--fallback-mic')
   const child = spawn(python.command, [...python.args, ...args], { windowsHide: true, stdio: 'ignore' })
   state.service = { child, port: settings.port }
-  const deadline = Date.now() + 12000
+  const deadline = Date.now() + SERVICE_START_TIMEOUT_MS
   while (Date.now() < deadline) {
     if (child.exitCode !== null) break
     try {
@@ -381,7 +363,7 @@ export async function stopCaptureService(state) {
   if (!service) return
   try {
     if (process.platform === 'win32') {
-      spawnSync('taskkill', ['/PID', String(service.child.pid), '/T', '/F'], { windowsHide: true, stdio: 'ignore', timeout: 8000 })
+      spawnSync('taskkill', ['/PID', String(service.child.pid), '/T', '/F'], { windowsHide: true, stdio: 'ignore', timeout: TASKKILL_TIMEOUT_MS })
     } else {
       service.child.kill('SIGTERM')
     }
@@ -420,10 +402,6 @@ export function requestJson(port, pathname, timeoutMs = 4000) {
 }
 
 const delay = (ms) => new Promise((resolve) => setTimeout(resolve, ms))
-
-// ---------------------------------------------------------------------------
-// Snapshot orchestration
-// ---------------------------------------------------------------------------
 
 /**
  * Read the track and, only when the caller wants audio, the last N seconds of
@@ -501,10 +479,6 @@ export async function captureSnapshot(state, seconds, hooks = {}, options = {}) 
         : `切片失败：${payload?.error ?? '未知原因'}`,
   }
 }
-
-// ---------------------------------------------------------------------------
-// Tool and command surface
-// ---------------------------------------------------------------------------
 
 export function listenNowTool(state, ctx, inner) {
   const settings = state.settings
@@ -826,10 +800,6 @@ export function attachTurnHint(ctx, state) {
     return null
   }
 }
-
-// ---------------------------------------------------------------------------
-// Session-level continuous listen
-// ---------------------------------------------------------------------------
 
 const DEFAULT_POLL_MS = 1500
 
