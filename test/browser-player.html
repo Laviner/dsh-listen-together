@@ -1,0 +1,22 @@
+<!doctype html>
+<meta charset="utf-8" />
+<title>LT Player</title>
+<audio id="a" autoplay loop preload="auto"></audio>
+<script>
+  // Drives a real browser media session so the SMTC branch can be tested with
+  // a browser instead of a fake player: query params set the audio source and
+  // the Media Session metadata the OS reads.
+  const params = new URLSearchParams(location.search)
+  const audio = document.getElementById('a')
+  audio.src = params.get('src')
+  if ('mediaSession' in navigator) {
+    navigator.mediaSession.metadata = new MediaMetadata({
+      title: params.get('title') || 'Test Song',
+      artist: params.get('artist') || 'Test Artist',
+      album: params.get('album') || 'Test Album',
+    })
+  }
+  audio.play().catch((error) => {
+    document.title = 'LT play failed: ' + error.message
+  })
+</script>

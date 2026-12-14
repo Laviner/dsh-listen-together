@@ -1,4 +1,4 @@
-<#
+﻿<#
 .SYNOPSIS
   Report the track that is playing right now on Windows 10/11.
 

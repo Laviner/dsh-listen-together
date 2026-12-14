@@ -34,9 +34,10 @@
     },
     {
       "id": "g-ps-selftest",
-      "title": "SMTC 端到端：自检、中文窗口回退、空闲契约与耗时 < 800ms",
+      "title": "SMTC 端到端：自检、真实浏览器 SMTC、中文窗口回退、空闲契约与耗时 < 800ms",
       "cmd": "node test/check-smtc-selftest.mjs",
-      "expect": "exit0"
+      "expect": "exit0",
+      "timeoutMs": 180000
     },
     {
       "id": "g-py-syntax",
@@ -46,9 +47,10 @@
     },
     {
       "id": "g-py-selftest",
-      "title": "实机回环：切片耗时、WAV 头、电平、静音与降级路径",
+      "title": "实机回环：真实播放器切片、WAV 头、电平、静音拦截、真实独占降级与模拟 Atmos 契约",
       "cmd": "node test/check-audio-ring.mjs",
-      "expect": "exit0"
+      "expect": "exit0",
+      "timeoutMs": 180000
     }
   ],
   "concurrency": 1,

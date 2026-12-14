@@ -94,6 +94,11 @@ index.js              DSH 主机插件：工具、/listen、Python 探测、投�
 scripts/smtc_now.ps1  PowerShell 5.1：SMTC 优先 + 窗口标题兜底
 scripts/audio_ring.py WASAPI 回环 → 16 kHz 环形缓冲 → WAV 切片
 test/smoke.mjs        单元 + 契约测试
+test/browser-player.html  真实浏览器媒体会话（Media Session + 本地音源），门用
+test/browser-helpers.mjs  起 Chrome/Edge 与本地 HTTP 音源，屏幕外窗口
+test/play-tone.ps1    屏幕外窗口播放器，专门测窗口标题回退
+test/hold-exclusive.ps1   真实 WASAPI 独占持有者，测独占降级
+docs/phase1-evidence.md   阶段一实机证据（OS、播放器、原始 JSON 与耗时）
 ```
 
 ## 开发
@@ -101,13 +106,15 @@ test/smoke.mjs        单元 + 契约测试
 ```powershell
 node --check index.js
 node test/smoke.mjs
-node test/check-smtc-selftest.mjs   # 真跑 powershell.exe：自检、窗口回退、空闲、耗时
-node test/check-audio-ring.mjs      # 真开回环：切片耗时、WAV 头、电平、静音与降级
+node test/check-smtc-selftest.mjs   # 真跑 powershell.exe：自检、真实浏览器 SMTC、窗口回退、空闲、耗时
+node test/check-audio-ring.mjs      # 真开回环：真实浏览器切片、WAV 头、电平、静音、真实独占与模拟 Atmos
 python scripts/audio_ring.py --self-test
 powershell -NoProfile -ExecutionPolicy Bypass -File scripts/smtc_now.ps1
 ```
 
-两道硬件门都会播放测试音，必须串行跑，否则互相抢同一个输出端点。窗口回退那条会在屏幕外开一个无任务的播放窗口，不弹对话框。
+两道硬件门都要真实播放器：SMTC 门会拉起 Chrome（没装 Chrome 用 Edge），在屏幕外开一个 `--app` 窗口播 `test/browser-player.html`，靠 Media Session 注册系统媒体会话；音频门用同一个浏览器放 40 秒测试音，再用 `test/hold-exclusive.ps1` 真实独占设备。两门都串行跑（同一输出端点），单次 40–90 秒，`audit.json` 里给到 180 秒超时。没有 Atmos 硬件的机器只能测 `--simulate-device-error` 的契约，证据里单独标注「模拟」。
+
+窗口回退那条会在屏幕外开一个无任务的播放窗口，浏览器的 `--app` 窗口也在屏幕外，全程不弹对话框，不用 nohup 也看不到窗口。
 
 `smtc_now.ps1` 正常输出一行 JSON：`active`、`source`（`smtc`/`window`/`none`）、`app`、`title`、`artist`、`album`、`status`、`position_sec`、`duration_sec`、`confidence`。没在播放时输出 `{"active":false,...}` 并带 `audio_unavailable_reason`，退出码仍是 0。
 
