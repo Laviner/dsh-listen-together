@@ -27,6 +27,21 @@ DSH： listen_now → 曲目 + 20 秒 WAV → 直接说出歌名、歌手，以�
 
 重启后 `listen_now` 出现，`/listen on` 开启每轮轻量提示。
 
+## 配置
+
+| 键 | 默认 | 作用 |
+| --- | --- | --- |
+| `enabled` | `true` | 关掉等于没装 |
+| `pythonPath` | `''` | 指定解释器；空则依次探 `python`、`py -3`、`C:/Python315/python.exe` |
+| `port` | `38651` | 采集服务端口，只绑 127.0.0.1 |
+| `bufferSeconds` | `30` | 环形缓冲长度 |
+| `defaultSeconds` / `minSeconds` / `maxSeconds` | `20` / `5` / `30` | `snapshot` 切片长度 |
+| `audioModelPatterns` | `['^gemini-', 'astra', 'audio', '^kimi-', '^k[0-9]']` | 模型 id 命中就走音频 |
+| `attachAudio` | `false` | 命中路由时把 WAV 也写进 `ctx.attachments` |
+| `injectHintOnListen` | `true` | `/listen on` 时每轮注入一行曲目 |
+| `fallbackMic` | `false` | 回环打不开时退麦克风，并标 `source=mic_fallback` |
+| `requestTimeoutMs` | `4000` | `/snapshot` 等本机请求超时 |
+
 ## 工具与命令
 
 `listen_now` 只有一个参数组合：
@@ -36,21 +51,21 @@ DSH： listen_now → 曲目 + 20 秒 WAV → 直接说出歌名、歌手，以�
 | `action` | `snapshot` / `start` / `stop` / `status` | `snapshot` |
 | `seconds` | 5–30 | 20 |
 
-- `snapshot`：返回曲目、进度，以及刚过去的 N 秒 WAV 路径。
-- `start` / `stop`：启停后台采集进程（首次 `snapshot` 会自动启动）。
+- `snapshot`：能识别曲目就返回曲目和进度；路由支持音频时再切最近 N 秒 WAV，返回 `audio.path`、体积、时长和电平。拿不到音频时仍把已知曲目带回来，错误码和原因写在文本里。
+- `start` / `stop`：启停后台采集进程（`snapshot` 需要音频时会自动启动）。
 - `status`：服务是否在跑、缓冲里有多少秒、最近一秒的电平。
 
-`/listen on` 开启后，每轮对话前面注入一行当前曲目和缓冲状态；`/listen off` 关掉，零 token；`/listen status` 查状态。
+`/listen on` 开启后，每轮对话前注入一行 `现在在放：歌名 - 歌手`（曲目缓存 60 秒，不重复注入同一行）；`/listen off` 关掉，零 token；`/listen status` 查状态。注入走 `agent/pre-step` 的用户消息，不动 system prompt。
 
 ## 音频怎么送到模型
 
-同一份 16 kHz 单声道 PCM16 WAV，按通道分别投递：
+先说清约束：DSH 0.2.2 的模型模态表只有 `text` 和 `image`，没有 `audio`；`ctx.attachments` 存的 WAV 进到上下文也只是可以用文件工具读的路径，不会变成音频输入。能不能真正“听”，取决于宿主路由（provider）和它后面的读取通道。插件不假装能，按下面的顺序判定：
 
-- `dsh-agy-link`：返回 `%TEMP%` 里的绝对路径，交给它内置的 `read_file`。
-- 官方 API、中转站、`dsh-codex-subscription` 3.3.1+：同时写入 `ctx.attachments` 拿 durable 文件引用，走附件透传。
-- 路由不支持音频输入：只返回曲目和进度，不给 base64，理由写在返回文本里。
-
-模型是否支持音频输入由模型目录的 `audio` 模态声明决定，其次才是可配的正则。默认正则覆盖 `^gemini-`、`astra`、`audio`、`^kimi-`、`^k[0-9]`，新模型只要 id 命中就能用，不用改代码。
+- 先问模型目录：`ctx.llm.resolveModelInfo(provider, model)` 声明的 `inputModalities` 里带 `audio` 就直接走音频（当前核心版本一般不会声明）。
+- 再看用户正则：默认覆盖 `^gemini-`、`astra`、`audio`、`^kimi-`、`^k[0-9]`，新模型 id 命中即可，不用改代码。`audioModelPatterns` 可配。
+- 路由 `antigravity`（dsh-agy-link）：返回 `%TEMP%` 绝对路径，交给它内置的读取工具。
+- 其他命中正则的路由：返回路径，`attachAudio: true` 时同时写入 `ctx.attachments` 生成 durable 文件引用（默认关，开了会多一次磁盘读）。
+- 没命中、或模型目录明确声明不支持：只返回曲目和进度，不给 base64，理由写在返回文本里。
 
 ## 明确的边界
 
@@ -90,7 +105,7 @@ python scripts/audio_ring.py --service --port 38651 --buffer-seconds 30
 ## 结构
 
 ```
-index.js              DSH 主机插件：工具、/listen、Python 探测、投递策略
+index.js              DSH 主机插件：工具、/listen、模型路由判定、Python 探测、投递策略
 scripts/smtc_now.ps1  PowerShell 5.1：SMTC 优先 + 窗口标题兜底
 scripts/audio_ring.py WASAPI 回环 → 16 kHz 环形缓冲 → WAV 切片
 test/smoke.mjs        单元 + 契约测试

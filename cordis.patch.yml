@@ -33,3 +33,4 @@
           - '^kimi-'
           - '^k[0-9]'
         injectHintOnListen: true
+        attachAudio: false

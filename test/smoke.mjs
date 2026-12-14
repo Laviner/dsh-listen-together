@@ -1,7 +1,24 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 
-import { normalizeConfig } from '../index.js'
+import {
+  apply,
+  attachTurnHint,
+  captureSnapshot,
+  composeSnapshot,
+  formatTrackLine,
+  hintLine,
+  listenCommand,
+  listenNowTool,
+  matchesAudioModel,
+  normalizeConfig,
+  parseSmtcOutput,
+  planDelivery,
+  pythonCandidates,
+  requestJson,
+  startCaptureService,
+  stopCaptureService,
+} from '../index.js'
 
 test('defaults compile and clamp nothing', () => {
   const settings = normalizeConfig({})
@@ -26,4 +43,184 @@ test('out-of-range values fail at load, not at first use', () => {
   assert.throws(() => normalizeConfig({ defaultSeconds: 99 }), /defaultSeconds/)
   assert.throws(() => normalizeConfig({ audioModelPatterns: ['('] }), /does not compile/)
   assert.throws(() => normalizeConfig({ audioModelPatterns: [] }), /non-empty/)
+})
+
+test('python candidates put config first and dedupe', () => {
+  const settings = normalizeConfig({ pythonPath: 'C:/custom/python.exe' })
+  const list = pythonCandidates(settings, { DSH_LISTEN_PYTHON: 'C:/env/python.exe' })
+  assert.equal(list[0].command, 'C:/custom/python.exe')
+  assert.equal(list[1].command, 'C:/env/python.exe')
+  const commands = list.map((item) => `${item.command} ${item.args.join(' ')}`.trim())
+  assert.equal(new Set(commands).size, commands.length)
+  assert.ok(commands.includes('py -3'))
+})
+
+test('smtc output tolerates console noise and takes the last record', () => {
+  const out = [
+    'XamlObjectReader warning: something',
+    '{"active":true,"source":"smtc","title":"晴天","artist":"周杰伦","status":"playing","position_sec":134,"duration_sec":269}',
+    '',
+  ].join('\r\n')
+  const track = parseSmtcOutput(out)
+  assert.equal(track.title, '晴天')
+  assert.equal(formatTrackLine(track), '晴天 - 周杰伦（进度 2:14/4:29）')
+  assert.equal(formatTrackLine(parseSmtcOutput('{"active":false}')), '')
+  assert.equal(parseSmtcOutput('garbage'), null)
+})
+
+test('audio model matching never hardcodes a model list', () => {
+  const settings = normalizeConfig({})
+  for (const id of ['gemini-4-neon', 'gemini-4-carbon', 'gemini-4-hydrogen', 'gemini-4-k', 'k2.5-audio-preview', 'gpt-6.3-astra']) {
+    assert.ok(matchesAudioModel(id, settings.audioModelPatterns), id)
+  }
+  for (const id of ['deepseek-v4.1-flash', 'gpt-6.3', 'claude-opus-4']) {
+    assert.ok(!matchesAudioModel(id, settings.audioModelPatterns), id)
+  }
+  const audio = planDelivery({ modelId: 'gemini-4-hydrogen', patterns: settings.audioModelPatterns, provider: 'antigravity' })
+  assert.equal(audio.mode, 'audio')
+  assert.equal(audio.transport, 'path')
+  assert.equal(audio.reason, 'pattern_match')
+  const relay = planDelivery({ modelId: 'gpt-6.3-astra', patterns: settings.audioModelPatterns, provider: 'openai' })
+  assert.equal(relay.transport, 'path+attachment')
+  const catalog = planDelivery({ modelId: 'mystery-1', patterns: settings.audioModelPatterns, provider: 'openai', modalities: ['audio'] })
+  assert.equal(catalog.mode, 'audio')
+  assert.equal(catalog.reason, 'model_catalog_audio')
+  const refused = planDelivery({ modelId: 'deepseek-v4.1-flash', patterns: settings.audioModelPatterns, provider: 'openai', modalities: ['text', 'image'] })
+  assert.equal(refused.mode, 'caption')
+  assert.equal(refused.reason, 'model_catalog_no_audio')
+  assert.equal(planDelivery({ modelId: '', patterns: settings.audioModelPatterns }).mode, 'caption')
+})
+
+test('capture service starts, answers /status and dies on stop', async () => {
+  const settings = normalizeConfig({ port: 38731 })
+  const state = { settings, service: null, python: null, lastStatus: null }
+  const started = await startCaptureService(state)
+  assert.equal(started.ok, true, JSON.stringify(started))
+  assert.ok(typeof started.status.source === 'string')
+  await stopCaptureService(state)
+  await new Promise((resolve) => setTimeout(resolve, 500))
+  await assert.rejects(() => requestJson(settings.port, '/status', 500), /timed out|ECONNREFUSED/)
+})
+
+test('playing track becomes exactly one stable hint line', () => {
+  assert.equal(hintLine({ active: true, title: '晴天', artist: '周杰伦' }), '现在在放：晴天 - 周杰伦')
+  assert.equal(hintLine({ active: true, title: '晴天' }), '现在在放：晴天')
+  assert.equal(hintLine({ active: false }), '')
+  assert.equal(hintLine(null), '')
+})
+
+test('/listen on and off toggle the hint and status reports the track', async () => {
+  const state = { settings: normalizeConfig({}), listenOn: false }
+  const command = listenCommand(state, { readTrackFn: async () => ({ active: true, title: '晴天', artist: '周杰伦', position_sec: 60, duration_sec: 120 }) })
+  assert.equal((await command.handler({ rawInput: ' on ' })).kind, 'success')
+  assert.equal(state.listenOn, true)
+  const status = await command.handler({ rawInput: 'status' })
+  assert.match(status.text, /晴天 - 周杰伦/)
+  await command.handler({ rawInput: 'off' })
+  assert.equal(state.listenOn, false)
+  assert.equal((await command.handler({ rawInput: 'bogus' })).kind, 'error')
+})
+
+test('captureSnapshot skips the service when only text is wanted', async () => {
+  const state = { settings: normalizeConfig({}), service: null, python: null, lastStatus: null }
+  const result = await captureSnapshot(state, 20, {
+    readTrackFn: async () => ({ active: true, source: 'smtc', title: '晴天', artist: '周杰伦', status: 'playing', position_sec: 12, duration_sec: 269 }),
+  }, { wantAudio: false })
+  assert.equal(result.ok, true)
+  assert.equal(result.audio, null)
+  assert.match(result.text, /晴天 - 周杰伦/)
+  assert.equal(state.service, null, 'no service was started for a text-only read')
+})
+
+test('caption delivery hides the audio path and names the route reason', async () => {
+  const settings = normalizeConfig({})
+  const track = { active: true, source: 'smtc', title: '晴天', artist: '周杰伦', position_sec: 12, duration_sec: 269 }
+  const delivery = planDelivery({ modelId: 'deepseek-v4.1-flash', patterns: settings.audioModelPatterns, provider: 'deepseek', modalities: ['text'] })
+  const composed = await composeSnapshot({ ok: false, track, audio: null, error: 'audio_unavailable', text: '拿不到音频。' }, delivery, { settings }, {})
+  assert.equal(composed.mode, 'caption')
+  assert.equal(composed.audio, null)
+  assert.match(composed.text, /晴天 - 周杰伦/)
+  assert.match(composed.text, /不支持音频输入/)
+})
+
+test('audio delivery keeps the path and adds the route note', async () => {
+  const settings = normalizeConfig({})
+  const track = { active: true, source: 'smtc', title: '晴天', artist: '周杰伦' }
+  const delivery = planDelivery({ modelId: 'gemini-4-neon', patterns: settings.audioModelPatterns, provider: 'antigravity' })
+  const composed = await composeSnapshot({ ok: true, track, audio: { path: 'C:/tmp/slice.wav', peak: 0.2, seconds: 20 }, text: '已切出最近 20 秒。' }, delivery, { settings }, {})
+  assert.equal(composed.mode, 'audio')
+  assert.equal(composed.audio.path, 'C:/tmp/slice.wav')
+  assert.match(composed.text, /音频路径交给/)
+  assert.match(composed.text, /antigravity/)
+})
+
+test('listen_now keeps one tool and a two-field schema', async () => {
+  const settings = normalizeConfig({})
+  const state = { settings, service: null, python: null, lastStatus: null, listenOn: false }
+  const tool = listenNowTool(state, { get: () => null }, {})
+  assert.equal(tool.name, 'listen_now')
+  assert.deepEqual(tool.parameters.properties.action.enum, ['snapshot', 'start', 'stop', 'status'])
+  assert.equal(tool.parameters.properties.seconds.minimum, 5)
+  assert.equal(tool.parameters.properties.seconds.maximum, 30)
+  assert.deepEqual(tool.parameters.required, ['action'])
+  const stopped = await tool.execute({ action: 'stop' })
+  assert.equal(stopped.ok, true)
+})
+
+test('apply registers exactly one tool and one command', () => {
+  const registered = { tools: [], commands: [], preStep: null }
+  const inner = {
+    tools: { register: (definition) => { registered.tools.push(definition); return () => {} } },
+    commands: { register: (definition) => { registered.commands.push(definition); return () => {} } },
+    get: () => null,
+  }
+  const ctx = {
+    inject: (_services, callback) => callback(inner),
+    on: (event, handler) => {
+      if (event === 'agent/pre-step') registered.preStep = handler
+      return () => {}
+    },
+  }
+  const dispose = apply(ctx, {})
+  assert.equal(registered.tools.length, 1)
+  assert.equal(registered.tools[0].name, 'listen_now')
+  assert.equal(registered.commands.length, 1)
+  assert.equal(registered.commands[0].name, 'listen')
+  assert.equal(typeof registered.preStep, 'function')
+  dispose()
+})
+
+test('an injected hint rides before the current user message exactly once', async () => {
+  const settings = normalizeConfig({})
+  const state = { settings, listenOn: true, lastHint: '', trackCache: { at: Date.now(), track: { active: true, title: '晴天', artist: '周杰伦' } } }
+  let captured = null
+  const ctx = { on: (event, handler) => { if (event === 'agent/pre-step') captured = handler; return () => {} } }
+  attachTurnHint(ctx, state)
+  assert.equal(typeof captured, 'function')
+  const decision = { kind: 'enter', messages: [{ source: { kind: 'user' }, content: [] }] }
+  const first = await captured({ signal: { aborted: false }, turn: 1 }, async () => decision)
+  assert.equal(first.kind, 'enter')
+  assert.equal(first.messages.length, 2)
+  assert.equal(first.messages[0].source.kind, 'plugin:listen-together')
+  assert.match(first.messages[0].content[0].text, /晴天 - 周杰伦/)
+  assert.equal(first.messages[1].source.kind, 'user')
+  const second = await captured({ signal: { aborted: false }, turn: 2 }, async () => decision)
+  assert.equal(second.messages.length, 1, 'unchanged track must not inject twice')
+  state.listenOn = false
+  const third = await captured({ signal: { aborted: false }, turn: 3 }, async () => decision)
+  assert.equal(third.messages.length, 1, 'listen off injects nothing')
+})
+
+test('attachAudio stores the slice through the attachment seam', async () => {
+  const { mkdtempSync, writeFileSync } = await import('node:fs')
+  const { tmpdir } = await import('node:os')
+  const { join } = await import('node:path')
+  const file = join(mkdtempSync(join(tmpdir(), 'lt-attach-')), 'slice.wav')
+  writeFileSync(file, Buffer.from([1, 2, 3, 4]))
+  const settings = normalizeConfig({ attachAudio: true })
+  const delivery = planDelivery({ modelId: 'gemini-4-neon', patterns: settings.audioModelPatterns, provider: 'openai' })
+  const inner = { get: () => ({ saveFile: async ({ data, name }) => ({ attachmentId: `sha256:${data.length}`, name, bytes: data.length }) }) }
+  const composed = await composeSnapshot({ ok: true, track: null, audio: { path: file, peak: 0.3, seconds: 20 }, text: '已切出。' }, delivery, { settings }, inner)
+  assert.equal(composed.audio.attachment.attachmentId, 'sha256:4')
+  assert.equal(composed.audio.attachment.name, 'slice.wav')
 })

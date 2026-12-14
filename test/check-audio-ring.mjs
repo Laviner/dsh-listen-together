@@ -7,7 +7,7 @@
 //                      service must report the device error and 503 without a file
 // E simulated Atmos  -> contract hook only, labelled as simulated
 import { spawn } from 'node:child_process'
-import { existsSync, mkdtempSync, readFileSync, readdirSync, statSync } from 'node:fs'
+import { existsSync, mkdtempSync, readFileSync, readdirSync, statSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -133,6 +133,19 @@ async function main() {
   const selftestJson = JSON.parse(selftest.stdout.split('\n').pop() || '{}')
   evidence.selftest = selftestJson
   check(selftest.code === 0 && selftestJson.ok === true, `self-test failed: ${selftest.stdout} ${selftest.stderr}`)
+
+  // Fail fast when the machine has no openable output endpoint: the rest of the
+  // gate would otherwise spin for minutes without ever producing real audio.
+  const probe = await run(python, ['scripts/audio_ring.py', '--probe'], 15000)
+  const probeJson = JSON.parse(probe.stdout.split('\n').pop() || '{}')
+  evidence.probe = probeJson
+  if (probeJson.ok !== true && probeJson.error === 'device_unavailable') {
+    failures.push(`environment: default WASAPI loopback refuses to open (${probeJson.detail ?? 'device_unavailable'}); restore an output device and rerun`)
+    const summary = { ok: false, failures, evidence }
+    writeFileSync(join(tmpdir(), 'lt-gate-audio-last.json'), JSON.stringify(summary, null, 2))
+    console.log(JSON.stringify(summary, null, 2))
+    process.exit(1)
+  }
 
   const tone = await run(python, ['scripts/audio_ring.py', '--write-tone', tonePath, '--tone-seconds', '8'])
   check(tone.code === 0 && existsSync(tonePath), `tone write failed: ${tone.stderr}`)
