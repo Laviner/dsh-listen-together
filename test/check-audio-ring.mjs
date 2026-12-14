@@ -222,7 +222,7 @@ async function main() {
     const exclusiveSnap = await getJson(`${portC}/snapshot?seconds=5`)
     evidence.exclusive = { holder: holderOut.trim(), status: exclusiveStatus, snapshot: exclusiveSnap.body, http: exclusiveSnap.status }
     check(exclusiveSnap.status === 503 && exclusiveSnap.body.error === 'audio_unavailable', 'real exclusive mode should be 503 audio_unavailable')
-    check(Boolean(exclusiveSnap.body.audio_unavailable_reason), 'real exclusive mode reason missing')
+    check(exclusiveSnap.body.audio_unavailable_reason === 'device_unavailable', `real exclusive reason ${exclusiveSnap.body.audio_unavailable_reason}`)
     check(!exclusiveSnap.body.path, 'real exclusive mode must not write a file')
     const clipsAfter = listClips()
     check(clipsAfter.length === clipsBefore.length, `real exclusive mode wrote ${clipsAfter.length - clipsBefore.length} clip(s)`)
@@ -234,13 +234,13 @@ async function main() {
   const alive = await getJson(`${portC}/status`)
   check(alive.status === 200 && alive.body.ok === true, 'service died after a real exclusive-mode error')
 
-  // E: simulated Atmos bypass -> contract hook only (this machine has no Atmos
-  // device, so the real path cannot be exercised).
-  const serviceD = startService(['--service', '--port', String(portD), '--simulate-device-error', 'atmos_bypass'])
+  // E: simulated device error -> contract hook only (this machine has no way
+  // to force a real Atmos bypass, and exclusive mode is covered for real above).
+  const serviceD = startService(['--service', '--port', String(portD), '--simulate-device-error', 'device_unavailable'])
   const simulated = await waitForStatus(portD, (body) => body.ok === true)
   check(simulated !== null, 'service D never answered /status')
   if (simulated) {
-    check(simulated.audio_unavailable_reason === 'atmos_bypass', `status reason ${simulated.audio_unavailable_reason}`)
+    check(simulated.audio_unavailable_reason === 'device_unavailable', `status reason ${simulated.audio_unavailable_reason}`)
     const unavailable = await getJson(`${portD}/snapshot?seconds=5`)
     evidence.simulated = { status: unavailable.status, body: unavailable.body }
     check(unavailable.status === 503 && unavailable.body.error === 'audio_unavailable', 'simulated device error should be 503 audio_unavailable')

@@ -54,7 +54,7 @@ DSH： listen_now → 曲目 + 20 秒 WAV → 直接说出歌名、歌手，以�
 
 ## 明确的边界
 
-- Dolby Atmos 走硬件旁路、或播放器开了 WASAPI 独占时，回环抓到的可能是静音流。检测到这种设备错误会返回 `audio_unavailable_reason`（`atmos_bypass` 或 `exclusive_mode`），不会拿静音文件充数。配了 `fallbackMic: true` 才切麦克风，并标 `source=mic_fallback`。
+- 设备被播放器独占、走 Dolby Atmos 硬件旁路，或者其他原因导致回环打不开时，这些情况在 WASAPI 里都只回 `-9996 Invalid device`，分不清具体原因。服务统一返回 `audio_unavailable_reason: device_unavailable`，不猜是 Atmos 还是独占，也不会拿静音文件充数。配了 `fallbackMic: true` 才切麦克风，并标 `source=mic_fallback`。
 - 只抓默认输出设备。多声卡、虚拟声卡（VB-Cable 之类）要先把目标设备设成默认。
 - 受 DRM 保护的流（部分流媒体）回环可能是静音，这是系统行为。
 - 切片写 `%TEMP%/dsh-listen-together/`，只留最近 3 个，不写工作区。
@@ -81,9 +81,9 @@ python scripts/audio_ring.py --service --port 38651 --buffer-seconds 30
 | 正常 | 200，带 `path`、`bytes`、`peak` | 写 |
 | 缓冲不足 1 秒 | 409 `buffer_too_short` | 不写 |
 | 最近 1 秒静音 | 409 `silent_stream` | 不写 |
-| 设备不可用（Atmos 旁路、独占模式等） | 503 `audio_unavailable` + `audio_unavailable_reason` | 不写 |
+| 设备不可用（独占等） | 503 `audio_unavailable` + `audio_unavailable_reason: device_unavailable` | 不写 |
 
-`--probe` 打开一次默认回环设备并报告设备与电平，用来排查「有声音但抓不到」。`--self-test` 不需要声卡，覆盖环形缓冲、重采样、声道对选择、错误分类和切片清理。`--write-tone` 和 `--simulate-device-error` 是给门用的测试钩子，后者只在没有真 Atmos 设备时验证降级响应，不碰硬件。
+`--probe` 打开一次默认回环设备并报告设备与电平，用来排查「有声音但抓不到」。`--self-test` 不需要声卡，覆盖环形缓冲、重采样、声道对选择、错误分类和切片清理。`--write-tone` 和 `--simulate-device-error` 是给门用的测试钩子，后者在没有真实设备失败时验证降级响应，不碰硬件。
 
 回环端点空闲时不产生回调，所以刚启动的几秒 `buffered_sec` 是 0；有声音播放后开始累积。
 
@@ -107,12 +107,12 @@ docs/phase1-evidence.md   阶段一实机证据（OS、播放器、原始 JSON �
 node --check index.js
 node test/smoke.mjs
 node test/check-smtc-selftest.mjs   # 真跑 powershell.exe：自检、真实浏览器 SMTC、窗口回退、空闲、耗时
-node test/check-audio-ring.mjs      # 真开回环：真实浏览器切片、WAV 头、电平、静音、真实独占与模拟 Atmos
+node test/check-audio-ring.mjs      # 真开回环：真实浏览器切片、WAV 头、电平、静音、真实独占与模拟设备错误
 python scripts/audio_ring.py --self-test
 powershell -NoProfile -ExecutionPolicy Bypass -File scripts/smtc_now.ps1
 ```
 
-两道硬件门都要真实播放器：SMTC 门会拉起 Chrome（没装 Chrome 用 Edge），在屏幕外开一个 `--app` 窗口播 `test/browser-player.html`，靠 Media Session 注册系统媒体会话；音频门用同一个浏览器放 40 秒测试音，再用 `test/hold-exclusive.ps1` 真实独占设备。两门都串行跑（同一输出端点），单次 40–90 秒，`audit.json` 里给到 180 秒超时。没有 Atmos 硬件的机器只能测 `--simulate-device-error` 的契约，证据里单独标注「模拟」。
+两道硬件门都要真实播放器：SMTC 门会拉起 Chrome（没装 Chrome 用 Edge），在屏幕外开一个 `--app` 窗口播 `test/browser-player.html`，靠 Media Session 注册系统媒体会话；音频门用同一个浏览器放 40 秒测试音，再用 `test/hold-exclusive.ps1` 真实独占设备。两门都串行跑（同一输出端点），单次 40–90 秒，`audit.json` 里给到 180 秒超时。本机没有真实设备失败的机器可以用 `--simulate-device-error device_unavailable` 测响应契约，证据里单独标注「模拟」。
 
 窗口回退那条会在屏幕外开一个无任务的播放窗口，浏览器的 `--app` 窗口也在屏幕外，全程不弹对话框，不用 nohup 也看不到窗口。
 

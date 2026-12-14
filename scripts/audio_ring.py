@@ -131,13 +131,23 @@ class Ring:
 
 
 def classify_error(exc: Exception) -> str:
+    """Map a WASAPI failure to one generic reason.
+
+    Exclusive mode and Dolby Atmos bypass both surface as -9996 Invalid
+    device, so the two cannot be told apart from the error alone; report a
+    single device_unavailable instead of guessing a cause.
+    """
     message = str(exc)
     lowered = message.lower()
     errno = getattr(exc, "errno", None)
-    if "exclusive" in lowered:
-        return "exclusive_mode"
-    if errno == -9996 or "invalid input device" in lowered or "unanticipated host error" in lowered:
-        return "atmos_bypass"
+    if (
+        errno == -9996
+        or "exclusive" in lowered
+        or "invalid input device" in lowered
+        or "device unavailable" in lowered
+        or "unanticipated host error" in lowered
+    ):
+        return "device_unavailable"
     return f"capture_failed: {message}"
 
 
@@ -166,7 +176,7 @@ class Capture:
     def _run(self) -> None:
         if self.simulate_error:
             # Test hook: exercise the unavailable path on hardware that cannot
-            # produce a real Atmos / exclusive-mode failure.
+            # produce a real device failure.
             self.reason = self.simulate_error
             while not self.stop_event.is_set():
                 time.sleep(0.1)
@@ -540,10 +550,10 @@ def run_selftest(_args) -> int:
     mono = to_mono(surround.tobytes(), 8)
     if abs(int(mono.max()) - 12000) > 40:
         failures.append(f"surround pair selection peak={int(mono.max())} expected ~12000")
-    if classify_error(OSError(-9996, "Invalid input device")) != "atmos_bypass":
-        failures.append("errno -9996 should map to atmos_bypass")
-    if classify_error(Exception("WASAPI device opened in exclusive mode")) != "exclusive_mode":
-        failures.append("exclusive mode message should map to exclusive_mode")
+    if classify_error(OSError(-9996, "Invalid input device")) != "device_unavailable":
+        failures.append("errno -9996 should map to device_unavailable")
+    if classify_error(Exception("WASAPI device opened in exclusive mode")) != "device_unavailable":
+        failures.append("exclusive mode message should map to device_unavailable")
     import tempfile
 
     with tempfile.TemporaryDirectory() as tmp:
@@ -599,7 +609,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--tone-amplitude", type=int, default=12000, help="0 writes silence, used by the gate")
     parser.add_argument(
         "--simulate-device-error",
-        choices=["atmos_bypass", "exclusive_mode"],
+        choices=["device_unavailable"],
         help="test hook: report a device error without touching hardware",
     )
     args = parser.parse_args(argv)

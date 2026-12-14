@@ -12,7 +12,7 @@
 | 真实播放器 | Chrome 158.0.8127.108，HTML5 `<audio>` + Media Session API（页面 `test/browser-player.html`），音源 440 Hz 正弦 WAV |
 | Python | 3.15.2，numpy 2.5.4，pyaudiowpatch 0.2.12.9 |
 
-本机没有 Windows 10，没有 Dolby Atmos 设备，网易云音乐已安装但未登录未播放，QQ 音乐未安装，Apple Music 未安装。证据只覆盖 Windows 11 + 浏览器网页播放 + 真实 WASAPI 独占；缺的部分在最后一节单列。
+本机没有 Windows 10，没有 Dolby Atmos 设备，网易云音乐已安装但未登录未播放，QQ 音乐未安装，Apple Music 未安装。按狗大裁定，阶段一实测范围收窄为 Windows 11 + Chrome 网页播放 + 真实 WASAPI 设备独占；Win10、第三方音乐客户端和真实 Atmos 旁路不在本阶段验收范围，也不记为已验证。
 
 ## 1. 真实浏览器媒体会话（SMTC 分支）
 
@@ -60,23 +60,26 @@
 
 ```json
 {"holder": "{\"ok\":true,\"stage\":\"held\",\"seconds\":16,\"channels\":2,\"rate\":48000}"}
-{"status": {"source": "none", "audio_unavailable_reason": "atmos_bypass", "buffered_sec": 0.0, "peak": 0.0}, "snapshot_http": 503, "snapshot_ms": 1, "error": "audio_unavailable", "new_clips": 0}
+{"status": {"source": "none", "audio_unavailable_reason": "device_unavailable", "buffered_sec": 0.0, "peak": 0.0}, "snapshot_http": 503, "snapshot_ms": 1, "error": "audio_unavailable", "new_clips": 0}
 ```
 
 服务进程在独占释放后仍存活（`/status` 200）。
 
-注意：WASAPI 对「设备被独占」和「Atmos 硬件旁路」返回同一个 `-9996 Invalid device`，服务端只能归到 `atmos_bypass` 这个原因上；两者的区别只能靠场景标注，错误码本身分不出来。这是实现限制，不是测试漏项。
+注意：WASAPI 对「设备被独占」和「Atmos 硬件旁路」返回同一个 `-9996 Invalid device`，服务端分不清，所以统一报 `device_unavailable`，不猜测是 Atmos 还是独占。这是实现限制，不是测试漏项。
 
 ## 4. 模拟路径（明确标注，不能替代实机）
 
-`--simulate-device-error atmos_bypass` 只验证「设备错误 → 503 + 原因 + 不落文件 + 进程不死」的响应契约。本机没有 Atmos 设备，真实的 Atmos 旁路没有跑过。
+`--simulate-device-error device_unavailable` 只验证「设备错误 → 503 + 通用原因 + 不落文件 + 进程不死」的响应契约，用于没有真实设备失败的机器。
 
-## 5. 没有验证到的部分
+## 5. 本阶段不验收、也未验证的部分
 
-- Windows 10：本机只有 Windows 11 26300。脚本只用 PS 5.1 + .NET Framework + WASAPI 共享回环，Win10 上是同一套 API，但没有实机跑过。
-- Apple Music / 网易云 / QQ 音乐桌面端：一个都没实测。浏览器网页播放走的是同一条 SMTC 读取路径（系统媒体会话），但「某些客户端不报 SMTC 时窗口回退」只在本机用自建窗口验证过。
+按狗大裁定，以下三项不在阶段一验收范围，也不记为已验证：
+
+- Windows 10：本机只有 Windows 11 26300，没有实机。
+- Apple Music / 网易云 / QQ 音乐桌面端：都没实测。
 - 真实 Atmos 硬件旁路。
-- 独占取证是「另一进程真实独占设备」，不是「播放器开独占播放音乐」。行为等价，报告里要写清楚。
+
+另外，独占取证是「另一进程真实独占设备」，不是「播放器开独占播放音乐」，行为等价，报告里写清楚。
 
 ## 复现
 
