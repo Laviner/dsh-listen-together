@@ -1,6 +1,6 @@
 {
   "name": "@local/dsh-listen-together",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "private": true,
   "type": "module",
   "description": "Let DSH listen along on Windows: a 30-second WASAPI loopback ring buffer plus SMTC track lookup, exposed as one listen_now tool.",

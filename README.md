@@ -2,7 +2,7 @@
 
 让 DSH 跟你一起听歌。一个 DSH 主机插件，只暴露一个工具 `listen_now`。
 
-Windows 上把默认输出设备的回环音频抓进 30 秒环形缓冲，取最近 20 秒压成 16 kHz PCM16 WAV；曲目信息先查 SMTC（Apple Music、Spotify、Chrome/Edge 网页播放等），查不到再退回播放器窗口标题（网易云音乐、QQ 音乐桌面版）。
+Windows 上把默认输出设备的回环音频按设备原生格式（默认 48 kHz 立体声 PCM16，不重采样、不再压成 16 kHz）抓进 30 秒环形缓冲，取最近 20 秒直接写 WAV；曲目信息先查 SMTC（Apple Music、Spotify、Chrome/Edge 网页播放等），查不到再退回播放器窗口标题（网易云音乐、QQ 音乐桌面版）。
 
 ```
 用户：最近在听什么？
@@ -86,7 +86,7 @@ python scripts/audio_ring.py --service --port 38651 --buffer-seconds 30
 | 端点 | 作用 |
 | --- | --- |
 | `GET /status` | 缓冲秒数、最近 1 秒 RMS/峰值（dBFS 与 0–1 比值）、静音秒数、降级原因 |
-| `GET /snapshot?seconds=20` | 切出最近 N 秒（5–30）WAV，返回路径、体积、时长、电平 |
+| `GET /snapshot?seconds=20[&rate=44100][&channels=1]` | 切出最近 N 秒（5–30）WAV，默认设备采样率与立体声；返回路径、体积、时长、电平 |
 | `GET /stop` | 停止服务 |
 
 `/snapshot` 只在真的抓到声音时落盘：
@@ -107,7 +107,7 @@ python scripts/audio_ring.py --service --port 38651 --buffer-seconds 30
 ```
 index.js              DSH 主机插件：工具、/listen、模型路由判定、Python 探测、投递策略
 scripts/smtc_now.ps1  PowerShell 5.1：SMTC 优先 + 窗口标题兜底
-scripts/audio_ring.py WASAPI 回环 → 16 kHz 环形缓冲 → WAV 切片
+scripts/audio_ring.py WASAPI 回环 → 设备原生格式环形缓冲（48 kHz / 8 ch 端点）→ 默认 48 kHz 立体声 WAV 切片
 test/smoke.mjs        单元 + 契约测试
 test/browser-player.html  真实浏览器媒体会话（Media Session + 本地音源），门用
 test/browser-helpers.mjs  起 Chrome/Edge 与本地 HTTP 音源，屏幕外窗口
@@ -122,7 +122,7 @@ docs/phase1-evidence.md   阶段一实机证据（OS、播放器、原始 JSON �
 node --check index.js
 node test/smoke.mjs
 node test/check-smtc-selftest.mjs   # 真跑 powershell.exe：自检、真实浏览器 SMTC、窗口回退、空闲、耗时
-node test/check-audio-ring.mjs      # 真开回环：真实浏览器切片、WAV 头、电平、静音、真实独占与模拟设备错误
+node test/check-audio-ring.mjs      # 真开回环：真实浏览器切片、WAV 头/码率、电平、静音钩子、模拟设备错误
 python scripts/audio_ring.py --self-test
 powershell -NoProfile -ExecutionPolicy Bypass -File scripts/smtc_now.ps1
 ```

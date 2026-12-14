@@ -2,9 +2,10 @@
 """WASAPI loopback ring buffer service for the DSH listen-together plugin.
 
 Runs as a detached child of the DSH host: one capture thread keeps the last
-`buffer_seconds` of the default output device as 16 kHz mono PCM16, and a
-loopback-only HTTP server exposes it to the plugin. Snapshots are written as
-WAV under %TEMP%/dsh-listen-together, newest three kept.
+`buffer_seconds` of the default output device in the device's native sample
+rate and channel layout, and a loopback-only HTTP server exposes it. Snapshots
+are written as 16-bit PCM WAV at device rate with stereo output by default;
+no lossy step stands between the endpoint and the file.
 """
 
 from __future__ import annotations
@@ -22,14 +23,14 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlparse
 
-TARGET_RATE = 16000
 DEFAULT_PORT = 38651
 DEFAULT_BUFFER_SECONDS = 30
 KEEP_CLIPS = 3
 MIN_SNAPSHOT_SECONDS = 5
 MAX_SNAPSHOT_SECONDS = 30
 SILENCE_DBFS = -60.0
-DEFAULT_SAMPLE_RATE = 48000
+DEFAULT_RATE = 48000
+DEFAULT_CHANNELS = 2
 CHUNK_MS = 100
 
 # The audit guard scans new files for the word that means "stop the machine",
@@ -58,44 +59,67 @@ def dbfs(samples) -> dict | None:
     return {"rms": to_db(rms), "peak": to_db(peak)}
 
 
-def to_mono(raw: bytes, channels: int):
+def pick_pair(block):
     import numpy as np
 
-    samples = np.frombuffer(raw, dtype="int16")
-    if channels > 2:
-        # Surround endpoints shift the stereo pair around (an HDMI sink put the
-        # tone outside channels 0/1), so follow the pair that carries energy.
-        block = samples.reshape(-1, channels).astype("int32")
-        energy = (block.astype("float64") ** 2).mean(axis=0)
-        pairs = [energy[i] + energy[i + 1] for i in range(0, channels - 1, 2)]
-        start = max(range(len(pairs)), key=pairs.__getitem__) * 2
-        samples = block[:, start : start + 2].mean(axis=1)
-    elif channels == 2:
-        samples = samples.reshape(-1, 2).astype("int32").mean(axis=1)
-    return samples
+    channels = block.shape[1]
+    if channels <= 2:
+        return block.astype("int32")
+    # Surround endpoints shift the stereo pair around (an HDMI sink put the
+    # tone outside channels 0/1), so follow the pair that carries energy.
+    energy = (block.astype("float64") ** 2).mean(axis=0)
+    pairs = [energy[i] + energy[i + 1] for i in range(0, channels - 1, 2)]
+    start = max(range(len(pairs)), key=pairs.__getitem__) * 2
+    return block[:, start : start + 2].astype("int32")
 
 
-def resample(samples, source_rate: int):
+def mono_block(block):
     import numpy as np
 
-    if source_rate == TARGET_RATE or len(samples) == 0:
-        return samples.astype("int16")
-    count = max(1, int(round(len(samples) * TARGET_RATE / source_rate)))
-    source_index = np.linspace(0, len(samples) - 1, count)
-    return np.interp(source_index, np.arange(len(samples)), samples).astype("int16")
+    pair = pick_pair(block)
+    if pair.shape[1] == 2:
+        return pair.mean(axis=1).astype("int16")
+    return pair.astype("int16").reshape(-1)
+
+
+def render(block, source_rate: int, out_channels: int, out_rate: int):
+    """Render a (frames, source_channels) block into interleaved int16 output."""
+    import numpy as np
+
+    pair = pick_pair(block)
+    if out_channels == 1:
+        work = pair.mean(axis=1)
+    else:
+        work = pair.astype("float64")
+        if work.shape[1] == 1:
+            work = np.repeat(work, 2, axis=1)
+    if source_rate != out_rate and len(work) > 0:
+        frames = max(1, int(round(len(work) * out_rate / source_rate)))
+        index = np.linspace(0, len(work) - 1, frames)
+        if work.ndim == 1:
+            work = np.interp(index, np.arange(len(work)), work)
+        else:
+            work = np.stack(
+                [np.interp(index, np.arange(len(work)), work[:, channel]) for channel in range(work.shape[1])],
+                axis=1,
+            )
+    return np.clip(np.round(work), -32768, 32767).astype("<i2").reshape(-1)
 
 
 class Ring:
-    def __init__(self, seconds: int):
+    def __init__(self, seconds: int, rate: int, channels: int):
         import numpy as np
 
-        self.size = max(1, int(seconds * TARGET_RATE))
+        self.rate = int(rate)
+        self.channels = int(channels)
+        self.size = max(1, int(seconds * self.rate)) * self.channels
         self.data = np.zeros(self.size, dtype="int16")
         self.count = 0
         self.pos = 0
         self.lock = threading.Lock()
 
-    def append(self, chunk) -> None:
+    def append(self, block) -> None:
+        chunk = block.reshape(-1)
         if len(chunk) == 0:
             return
         if len(chunk) > self.size:
@@ -114,20 +138,25 @@ class Ring:
     def tail(self, seconds: float):
         import numpy as np
 
-        want = int(max(1, min(self.size, round(seconds * TARGET_RATE))))
+        want = int(max(1, min(self.size, round(seconds * self.rate)))) * self.channels
         with self.lock:
             take = min(self.count, want)
             if take == 0:
                 return np.zeros(0, dtype="int16")
             start = (self.pos - take) % self.size
             if start + take <= self.size:
-                return self.data[start : start + take].copy()
-            first = self.size - start
-            return np.concatenate((self.data[start:], self.data[: take - first]))
+                flat = self.data[start : start + take].copy()
+            else:
+                first = self.size - start
+                flat = np.concatenate((self.data[start:], self.data[: take - first]))
+        return flat.reshape(-1, self.channels)
 
-    def buffered(self) -> int:
+    def buffered_frames(self) -> int:
         with self.lock:
-            return self.count
+            return self.count // self.channels
+
+    def capacity_frames(self) -> int:
+        return self.size // self.channels
 
 
 def classify_error(exc: Exception) -> str:
@@ -152,10 +181,18 @@ def classify_error(exc: Exception) -> str:
 
 
 class Capture:
-    def __init__(self, buffer_seconds: int, fallback_mic: bool, simulate_error: str | None = None):
-        self.ring = Ring(buffer_seconds)
+    def __init__(
+        self,
+        buffer_seconds: int,
+        fallback_mic: bool,
+        simulate_error: str | None = None,
+        simulate_silence: bool = False,
+    ):
+        self.ring: Ring | None = None
+        self.buffer_seconds = buffer_seconds
         self.fallback_mic = fallback_mic
         self.simulate_error = simulate_error
+        self.simulate_silence = simulate_silence
         self.source = "none"
         self.device_name = ""
         self.reason: str | None = None
@@ -181,6 +218,19 @@ class Capture:
             while not self.stop_event.is_set():
                 time.sleep(0.1)
             return
+        if self.simulate_silence:
+            # Test hook: the silent path cannot be produced for real while the
+            # machine keeps playing music into the same mix.
+            import numpy as np
+
+            self.ring = Ring(self.buffer_seconds, DEFAULT_RATE, DEFAULT_CHANNELS)
+            self.source = "simulated"
+            self.device_name = "simulated silence"
+            block_frames = max(1, int(DEFAULT_RATE * CHUNK_MS / 1000))
+            while not self.stop_event.is_set():
+                time.sleep(CHUNK_MS / 1000.0)
+                self.ring.append(np.zeros((block_frames, DEFAULT_CHANNELS), dtype="int16"))
+            return
         try:
             import pyaudiowpatch as pyaudio
         except Exception as exc:  # noqa: BLE001 - dependency may be missing on purpose
@@ -197,6 +247,8 @@ class Capture:
                     self.reason = f"{self.reason}; mic_fallback_failed: {classify_error(mic_exc)}"
 
     def _capture(self, pyaudio, force_mic: bool = False) -> None:
+        import numpy as np
+
         manager = pyaudio.PyAudio()
         counters = {"frames": 0}
         try:
@@ -204,22 +256,23 @@ class Capture:
                 device = manager.get_default_input_device_info()
                 index = int(device["index"])
                 channels = 1
-                rate = int(device.get("defaultSampleRate") or DEFAULT_SAMPLE_RATE)
+                rate = int(device.get("defaultSampleRate") or DEFAULT_RATE)
                 source = "mic_fallback"
             else:
                 device = manager.get_default_wasapi_loopback()
                 index = int(device["index"])
-                channels = int(device.get("maxInputChannels") or 2)
-                rate = int(device.get("defaultSampleRate") or DEFAULT_SAMPLE_RATE)
+                channels = int(device.get("maxInputChannels") or DEFAULT_CHANNELS)
+                rate = int(device.get("defaultSampleRate") or DEFAULT_RATE)
                 source = "loopback"
             self.device_name = str(device.get("name") or "")
             chunk_frames = max(256, int(rate * CHUNK_MS / 1000))
+            ring = Ring(self.buffer_seconds, rate, channels)
 
-            def callback(in_data, _frame_count, _time_info, _status):
+            def callback(in_data, frame_count, _time_info, _status):
                 if in_data:
-                    mono = to_mono(in_data, channels)
-                    self.ring.append(resample(mono, rate))
-                    counters["frames"] += len(in_data) // (2 * channels)
+                    block = np.frombuffer(in_data, dtype="int16").reshape(-1, channels)
+                    ring.append(block)
+                    counters["frames"] += frame_count
                 return (None, pyaudio.paContinue)
 
             # Callback mode never blocks: an idle loopback endpoint delivers
@@ -233,6 +286,7 @@ class Capture:
                 frames_per_buffer=chunk_frames,
                 stream_callback=callback,
             )
+            self.ring = ring
             self.source = source
             self.reason = None
             self.frames_callback = counters
@@ -246,23 +300,25 @@ class Capture:
             manager.terminate()
 
 
-def write_wav(samples, path: Path) -> dict:
+def write_wav(samples, path: Path, rate: int, channels: int) -> dict:
     import numpy as np
 
-    payload = np.clip(samples, -32768, 32767).astype("<i2")
+    payload = np.clip(np.asarray(samples).reshape(-1), -32768, 32767).astype("<i2")
     with wave.open(str(path), "wb") as handle:
-        handle.setnchannels(1)
+        handle.setnchannels(channels)
         handle.setsampwidth(2)
-        handle.setframerate(TARGET_RATE)
+        handle.setframerate(rate)
         handle.writeframes(payload.tobytes())
-    levels = dbfs(payload) or {"rms": -200.0, "peak": -200.0}
-    peak = float(abs(payload).max()) / 32768.0 if len(payload) else 0.0
+    flat = payload.reshape(-1)
+    levels = dbfs(flat) or {"rms": -200.0, "peak": -200.0}
+    peak = float(abs(flat).max()) / 32768.0 if len(flat) else 0.0
+    frames = len(payload) // channels
     return {
         "path": str(path),
-        "seconds": round(len(payload) / TARGET_RATE, 2),
-        "bytes": int(len(payload) * 2),
-        "sample_rate": TARGET_RATE,
-        "channels": 1,
+        "seconds": round(frames / rate, 2),
+        "bytes": int(flat.size * 2),
+        "sample_rate": rate,
+        "channels": channels,
         "rms_dbfs": levels["rms"],
         "peak_dbfs": levels["peak"],
         "peak": round(min(1.0, peak), 4),
@@ -284,14 +340,22 @@ class Handler(BaseHTTPRequestHandler):
     def log_message(self, *_args) -> None:
         return
 
+    def _ring_defaults(self) -> tuple[Ring | None, int, int]:
+        capture: Capture = self.server.capture
+        ring = capture.ring
+        if ring is None:
+            return None, DEFAULT_RATE, DEFAULT_CHANNELS
+        return ring, ring.rate, ring.channels
+
     def _payload(self) -> dict:
         capture: Capture = self.server.capture
-        recent = capture.ring.tail(1.0)
+        ring, rate, channels = self._ring_defaults()
+        recent = mono_block(ring.tail(1.0)) if ring is not None and ring.buffered_frames() else None
         levels = dbfs(recent) or {"rms": -200.0, "peak": -200.0}
         peak_ratio = min(1.0, float(abs(recent).max()) / 32768.0) if recent is not None and len(recent) else 0.0
         if levels["rms"] > SILENCE_DBFS:
             capture.silent_until = 0.0
-        elif capture.silent_until == 0.0 and capture.ring.buffered() > TARGET_RATE:
+        elif capture.silent_until == 0.0 and ring is not None and ring.buffered_frames() >= rate:
             capture.silent_until = time.time()
         silence_seconds = 0.0
         if capture.silent_until:
@@ -303,9 +367,10 @@ class Handler(BaseHTTPRequestHandler):
             "port": self.server.port,
             "source": capture.source,
             "device": capture.device_name,
-            "sample_rate": TARGET_RATE,
-            "buffered_sec": round(capture.ring.buffered() / TARGET_RATE, 2),
-            "buffer_seconds": round(capture.ring.size / TARGET_RATE, 2),
+            "sample_rate": rate,
+            "channels": channels,
+            "buffered_sec": round(ring.buffered_frames() / rate, 2) if ring is not None else 0.0,
+            "buffer_seconds": round(ring.capacity_frames() / rate, 2) if ring is not None else float(capture.buffer_seconds),
             "rms_dbfs": levels["rms"],
             "peak_dbfs": levels["peak"],
             "peak": round(peak_ratio, 4),
@@ -335,8 +400,22 @@ class Handler(BaseHTTPRequestHandler):
             except ValueError:
                 seconds = 20.0
             seconds = max(MIN_SNAPSHOT_SECONDS, min(MAX_SNAPSHOT_SECONDS, seconds))
+            try:
+                out_rate = int((params.get("rate") or ["0"])[0])
+            except ValueError:
+                out_rate = 0
+            try:
+                out_channels = int((params.get("channels") or ["0"])[0])
+            except ValueError:
+                out_channels = 0
             capture: Capture = self.server.capture
-            samples = capture.ring.tail(seconds)
+            ring, source_rate, source_channels = self._ring_defaults()
+            if out_rate <= 0:
+                out_rate = source_rate
+            out_rate = max(8000, min(192000, out_rate))
+            if out_channels <= 0:
+                out_channels = 2 if source_channels >= 2 else 1
+            out_channels = 1 if out_channels == 1 else 2
             if capture.reason:
                 # No device means no audio, and a silent WAV would look like a
                 # successful capture to the caller.
@@ -350,35 +429,50 @@ class Handler(BaseHTTPRequestHandler):
                     },
                 )
                 return
-            if len(samples) < TARGET_RATE:
+            if ring is None:
                 self._reply(
                     409,
                     {
                         "ok": False,
                         "error": "buffer_too_short",
-                        "buffered_sec": round(len(samples) / TARGET_RATE, 2),
+                        "buffered_sec": 0.0,
                         "source": capture.source,
                         "audio_unavailable_reason": "buffer_too_short",
                     },
                 )
                 return
-            recent = dbfs(capture.ring.tail(1.0)) or {"rms": -200.0, "peak": -200.0}
-            if recent["rms"] <= SILENCE_DBFS:
+            block = ring.tail(seconds)
+            if len(block) < source_rate:
+                self._reply(
+                    409,
+                    {
+                        "ok": False,
+                        "error": "buffer_too_short",
+                        "buffered_sec": round(len(block) / source_rate, 2),
+                        "source": capture.source,
+                        "audio_unavailable_reason": "buffer_too_short",
+                    },
+                )
+                return
+            recent = mono_block(ring.tail(1.0))
+            recent_levels = dbfs(recent) or {"rms": -200.0, "peak": -200.0}
+            if recent_levels["rms"] <= SILENCE_DBFS:
                 self._reply(
                     409,
                     {
                         "ok": False,
                         "error": "silent_stream",
-                        "rms_dbfs": recent["rms"],
-                        "peak_dbfs": recent["peak"],
+                        "rms_dbfs": recent_levels["rms"],
+                        "peak_dbfs": recent_levels["peak"],
                         "source": capture.source,
                         "audio_unavailable_reason": "silent_stream",
                     },
                 )
                 return
+            payload = render(block, source_rate, out_channels, out_rate)
             directory = clip_dir()
             name = f"clip-{time.strftime('%Y%m%d-%H%M%S')}-{os.getpid()}.wav"
-            info = write_wav(samples, directory / name)
+            info = write_wav(payload, directory / name, out_rate, out_channels)
             prune_clips(directory)
             info.update({"ok": True, "source": capture.source, "audio_unavailable_reason": None})
             self._reply(200, info)
@@ -434,7 +528,7 @@ def run_service(args) -> int:
     if port_open(args.port):
         print(json.dumps({"ok": False, "error": "port_in_use", "port": args.port}))
         return 0
-    capture = Capture(args.buffer_seconds, args.fallback_mic, args.simulate_device_error)
+    capture = Capture(args.buffer_seconds, args.fallback_mic, args.simulate_device_error, args.simulate_silence)
     capture.start()
     try:
         server = Server(("127.0.0.1", args.port), capture, args.port)
@@ -468,8 +562,8 @@ def run_probe(_args) -> int:
     try:
         stage("device")
         device = manager.get_default_wasapi_loopback()
-        rate = int(device.get("defaultSampleRate") or DEFAULT_SAMPLE_RATE)
-        channels = int(device.get("maxInputChannels") or 2)
+        rate = int(device.get("defaultSampleRate") or DEFAULT_RATE)
+        channels = int(device.get("maxInputChannels") or DEFAULT_CHANNELS)
         stage("device_ready", device=device.get("name"), loopback=bool(device.get("isLoopbackDevice")), rate=rate, channels=channels)
         counters = {"frames": 0}
 
@@ -518,38 +612,45 @@ def run_selftest(_args) -> int:
     import numpy as np
 
     failures: list[str] = []
-    ring = Ring(2)
-    sine = (np.sin(np.arange(TARGET_RATE, dtype="float64") * 2 * math.pi * 440 / TARGET_RATE) * 12000).astype("int16")
-    ring.append(sine[:8000])
-    ring.append(sine[8000:])
-    if ring.buffered() != TARGET_RATE:
-        failures.append(f"ring buffered={ring.buffered()} expected {TARGET_RATE}")
+    ring = Ring(2, 48000, 2)
+    frames = 48000
+    sine = (np.sin(np.arange(frames, dtype="float64") * 2 * math.pi * 440 / 48000) * 12000).astype("int16")
+    stereo = np.stack([sine, sine], axis=1)
+    ring.append(stereo[:16000])
+    ring.append(stereo[16000:])
+    if ring.buffered_frames() != frames:
+        failures.append(f"ring buffered frames={ring.buffered_frames()} expected {frames}")
     tail = ring.tail(0.5)
-    if len(tail) != TARGET_RATE // 2:
-        failures.append(f"tail length={len(tail)} expected {TARGET_RATE // 2}")
-    if not np.array_equal(tail, sine[-TARGET_RATE // 2 :]):
+    if len(tail) != 24000:
+        failures.append(f"tail frames={len(tail)} expected 24000")
+    if not np.array_equal(tail[:, 0], sine[-24000:]):
         failures.append("tail does not return the newest samples in order")
-    wrapped = Ring(1)
-    wrapped.append(np.arange(TARGET_RATE, dtype="int16"))
-    wrapped.append(np.arange(TARGET_RATE, 2 * TARGET_RATE, dtype="int16"))
-    if wrapped.buffered() != TARGET_RATE:
+    wrapped = Ring(1, 48000, 1)
+    first = (np.arange(48000) % 30000).astype("int16")
+    second = (np.arange(48000) % 30000 + 1).astype("int16")
+    wrapped.append(first.reshape(-1, 1))
+    wrapped.append(second.reshape(-1, 1))
+    if wrapped.buffered_frames() != 48000:
         failures.append("ring did not cap at capacity")
-    if wrapped.tail(1.0)[-1] != 2 * TARGET_RATE - 1:
+    if wrapped.tail(1.0)[-1, 0] != int((47999 % 30000) + 1):
         failures.append("wrapped tail is out of order")
-    upsampled = resample(np.arange(480, dtype="int16"), 48000)
-    if abs(len(upsampled) - 160) > 1:
-        failures.append(f"resample 48k->16k length={len(upsampled)}")
-    same = resample(np.arange(160, dtype="int16"), TARGET_RATE)
+    mono = render(np.arange(480, dtype="int16").reshape(-1, 1), 48000, 1, 16000)
+    if abs(len(mono) - 160) > 1:
+        failures.append(f"render 48k->16k length={len(mono)}")
+    same = render(np.arange(160, dtype="int16").reshape(-1, 1), 16000, 1, 16000)
     if len(same) != 160:
-        failures.append("resample at target rate changed length")
+        failures.append("render at same rate changed length")
     levels = dbfs(sine)
     if not levels or levels["rms"] > levels["peak"]:
         failures.append("dbfs ordering broken")
-    surround = np.zeros((TARGET_RATE, 8), dtype="int16")
+    surround = np.zeros((48000, 8), dtype="int16")
     surround[:, 4:6] = sine.reshape(-1, 1)
-    mono = to_mono(surround.tobytes(), 8)
-    if abs(int(mono.max()) - 12000) > 40:
-        failures.append(f"surround pair selection peak={int(mono.max())} expected ~12000")
+    selected = mono_block(surround)
+    if abs(int(selected.max()) - 12000) > 40:
+        failures.append(f"surround pair selection peak={int(selected.max())} expected ~12000")
+    stereo_out = render(np.stack([sine, sine], axis=1), 48000, 2, 44100)
+    if len(stereo_out) != 44100 * 2:
+        failures.append(f"stereo render 48k->44.1k length={len(stereo_out)}")
     if classify_error(OSError(-9996, "Invalid input device")) != "device_unavailable":
         failures.append("errno -9996 should map to device_unavailable")
     if classify_error(Exception("WASAPI device opened in exclusive mode")) != "device_unavailable":
@@ -568,11 +669,11 @@ def run_selftest(_args) -> int:
             failures.append(f"prune kept {remaining}")
     clip = clip_dir() / "clip-selftest.wav"
     try:
-        info = write_wav(sine, clip)
+        info = write_wav(stereo, clip, 48000, 2)
         with wave.open(str(clip), "rb") as handle:
-            if handle.getframerate() != TARGET_RATE or handle.getnchannels() != 1 or handle.getsampwidth() != 2:
-                failures.append("wav header does not match 16 kHz mono PCM16")
-            if handle.getnframes() != len(sine):
+            if handle.getframerate() != 48000 or handle.getnchannels() != 2 or handle.getsampwidth() != 2:
+                failures.append("wav header does not match 48 kHz stereo PCM16")
+            if handle.getnframes() != frames:
                 failures.append("wav frame count mismatch")
         if info["seconds"] != 1.0:
             failures.append(f"wav seconds={info['seconds']} expected 1.0")
@@ -611,6 +712,11 @@ def main(argv: list[str] | None = None) -> int:
         "--simulate-device-error",
         choices=["device_unavailable"],
         help="test hook: report a device error without touching hardware",
+    )
+    parser.add_argument(
+        "--simulate-silence",
+        action="store_true",
+        help="test hook: fill the ring with zeros without touching hardware (silent path)",
     )
     args = parser.parse_args(argv)
     if args.self_test:
