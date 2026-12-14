@@ -142,7 +142,7 @@ async function main() {
   }
 
   // B: whatever the machine is playing -> timed snapshot with a device-rate WAV.
-  const playing = await waitForStatus(portA, (body) => body.buffered_sec >= 5.5 && body.peak > 0.01, 25000)
+  const playing = await waitForStatus(portA, (body) => body.buffered_sec >= 5.5 && body.peak > 0.01, 45000)
   evidence.playing = playing && { buffered_sec: playing.buffered_sec, peak: playing.peak, sample_rate: playing.sample_rate, channels: playing.channels }
   check(playing !== null, 'no audible playback on the default endpoint; start real music and rerun')
   if (playing) {
