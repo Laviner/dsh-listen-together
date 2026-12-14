@@ -212,6 +212,8 @@ test('continuous waits interval_s then steers one fresh listening step', async (
   assert.equal(steered[0].source.kind, 'plugin:listen-together:continuous')
   assert.match(steered[0].content[0].text, /伴听续听第 1\/3 轮/)
   assert.match(steered[0].content[0].text, /晴天 - 周杰伦/)
+  assert.match(steered[0].content[0].text, /mode: continuous/, 'the hint names the fetch call that keeps the loop armed')
+  assert.match(steered[0].content[0].text, /seconds: 10/)
   assert.equal(session.rounds, 1)
   session.disarm()
 })
@@ -375,13 +377,113 @@ test('listen action=listen mode=continuous arms a session loop the public tool c
   const armed = await tool.execute({ action: 'listen', mode: 'continuous', seconds: 10, interval_s: 15, max_rounds: 3 }, exec)
   assert.equal(armed.ok, true)
   assert.equal(armed.listen_mode, 'continuous')
-  assert.deepEqual(armed.continuous, { armed: true, rounds: 0, max_rounds: 3, interval_s: 15, seconds: 10 })
+  assert.deepEqual(armed.continuous, { armed: true, exhausted: false, rounds: 0, max_rounds: 3, interval_s: 15, seconds: 10 })
   assert.equal(state.continuousSessions.get(agent).intervalMs, 15000)
   const status = await tool.execute({ action: 'status' }, exec)
   assert.equal(status.continuous.armed, true)
   const stopped = await tool.execute({ action: 'stop' }, exec)
   assert.equal(stopped.disarmed, true)
   assert.equal(state.continuousSessions.has(agent), false)
+})
+
+test('public tool + turn-stopping: two full listen rounds, tool fetches keep the loop and the cap stops steering', async () => {
+  const settings = normalizeConfig({})
+  let captures = 0
+  const state = {
+    settings, continuousSessions: new Map(), service: null, python: null, lastStatus: null,
+    readTrackFn: async () => playing(),
+    captureFn: async () => {
+      captures += 1
+      return { ok: true, track: playing(), audio: { path: `C:/tmp/slice-${captures}.wav`, peak: 0.2, seconds: 10 }, text: `已切出第 ${captures} 段 10 秒。` }
+    },
+  }
+  const steered = []
+  const agent = testAgent(steered)
+  const tool = listenNowTool(state, { get: () => null }, {})
+  const exec = testExec(agent)
+  let handler = null
+  attachContinuous({ on: (event, listener) => { if (event === 'agent/turn-stopping') handler = listener; return () => {} } }, state)
+
+  // 1) Start the session loop through the public tool, as the model would.
+  const started = await tool.execute({ action: 'listen', mode: 'continuous', seconds: 10, interval_s: 15, max_rounds: 2 }, exec)
+  assert.equal(started.ok, true)
+  assert.equal(started.continuous.armed, true)
+  assert.equal(started.continuous.rounds, 0)
+  const session = state.continuousSessions.get(agent)
+  assert.equal(session.intervalMs, 15000)
+  // Speed up the clock for the regression only; the public parameters stay rev 11.
+  session.intervalMs = 25
+  session.pollMs = 2
+
+  // 2) First turn boundary -> steer #1; the model follows the hint literally.
+  await handler({ agent, turn: 0, signal: { aborted: false } })
+  assert.equal(steered.length, 1)
+  assert.match(steered[0].content[0].text, /第 1\/2 轮/)
+  const hint = steered[0].content[0].text
+  const hintSeconds = Number(/seconds: (\d+)/.exec(hint)[1])
+  assert.match(hint, /mode: continuous/)
+  const fetch1 = await tool.execute({ action: 'listen', mode: 'continuous', seconds: hintSeconds }, exec)
+  assert.equal(fetch1.ok, true)
+  assert.equal(fetch1.mode, 'audio')
+  assert.equal(fetch1.audio.path, 'C:/tmp/slice-2.wav')
+  assert.equal(state.continuousSessions.get(agent), session, 'the fetch keeps the same session object')
+  assert.equal(session.armed, true)
+  assert.equal(session.rounds, 1, 'a continuous fetch must not reset accumulated rounds')
+
+  // 3) Second boundary -> steer #2 (the cap); the fetch after it still gets its slice
+  //    but the session is exhausted, not restarted.
+  await handler({ agent, turn: 0, signal: { aborted: false } })
+  assert.equal(steered.length, 2)
+  assert.match(steered[1].content[0].text, /第 2\/2 轮/)
+  assert.equal(session.armed, false)
+  assert.equal(session.exhausted, true)
+  assert.equal(session.rounds, 2)
+  const fetch2 = await tool.execute({ action: 'listen', mode: 'continuous', seconds: hintSeconds }, exec)
+  assert.equal(fetch2.ok, true, 'the last steered step still receives its audio slice')
+  assert.equal(fetch2.audio.path, 'C:/tmp/slice-3.wav')
+  assert.equal(fetch2.continuous.armed, false)
+  assert.equal(fetch2.continuous.exhausted, true)
+  assert.equal(session.rounds, 2, 'the post-cap fetch must not reopen or reset the loop')
+
+  // 4) Another turn boundary after the cap steers nothing.
+  await handler({ agent, turn: 0, signal: { aborted: false } })
+  assert.equal(steered.length, 2)
+  // Another explicit continuous fetch still cannot bypass the cap.
+  const fetch3 = await tool.execute({ action: 'listen', mode: 'continuous', seconds: 10 }, exec)
+  assert.equal(fetch3.continuous.exhausted, true)
+  assert.equal(steered.length, 2)
+  assert.equal(state.continuousSessions.get(agent).rounds, 2)
+  assert.equal(captures, 4, 'start + 2 steered fetches + one post-cap fetch; the extra fetch after them is number 5 only after the fresh start check')
+
+  // 5) stop clears the exhausted record; a later continuous listen starts fresh.
+  const stopped = await tool.execute({ action: 'stop' }, exec)
+  assert.equal(stopped.disarmed, true)
+  assert.equal(state.continuousSessions.has(agent), false)
+  const fresh = await tool.execute({ action: 'listen', mode: 'continuous', seconds: 10, interval_s: 15, max_rounds: 3 }, exec)
+  assert.equal(fresh.continuous.armed, true)
+  assert.equal(fresh.continuous.rounds, 0)
+  assert.equal(state.continuousSessions.get(agent).rounds, 0)
+})
+
+test('explicit once still ends an armed loop while a continuous fetch keeps it alive', async () => {
+  const settings = normalizeConfig({})
+  const state = {
+    settings, continuousSessions: new Map(), service: null, python: null, lastStatus: null,
+    readTrackFn: async () => playing(),
+    captureFn: async () => ({ ok: true, track: playing(), audio: { path: 'C:/tmp/slice.wav', peak: 0.2, seconds: 10 }, text: '已切出。' }),
+  }
+  const steered = []
+  const agent = testAgent(steered)
+  const tool = listenNowTool(state, { get: () => null }, {})
+  const exec = testExec(agent)
+  const armed = await tool.execute({ action: 'listen', mode: 'continuous', seconds: 10, max_rounds: 5 }, exec)
+  assert.equal(armed.continuous.armed, true)
+  const kept = await tool.execute({ action: 'listen', mode: 'continuous', seconds: 10 }, exec)
+  assert.equal(kept.continuous.armed, true)
+  assert.equal(state.continuousSessions.has(agent), true)
+  const once = await tool.execute({ action: 'listen', seconds: 10 }, exec)
+  assert.equal(once.listen_mode, 'once')
+  assert.equal(state.continuousSessions.has(agent), false, 'an explicit once call still disarms')
 })
 
 test('a route matched by pattern but without a binary audio reader gets only the caption and no capture', async () => {

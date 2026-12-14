@@ -605,6 +605,27 @@ export function listenNowTool(state, ctx, inner) {
       if (payload.ok !== true) {
         return { ...payload, listen_mode: 'continuous', continuous: null, text: `${payload.text}\n这一轮没拿到音频，不启动伴听循环。` }
       }
+      const existing = agent ? state.continuousSessions.get(agent) : null
+      if (existing?.exhausted) {
+        // Past max_rounds: the follow-up fetch that comes after the final steer
+        // must not open a fresh loop. Only stop (or an explicit once call) clears it.
+        return {
+          ...payload,
+          listen_mode: 'continuous',
+          continuous: publicSession(existing),
+          text: `${payload.text}\n本会话续听已达上限（${existing.rounds}/${existing.maxRounds} 轮），沿用这次切片返回，不再新开循环；要重新开始先 action=stop。`,
+        }
+      }
+      if (existing?.armed) {
+        // The continuation hint tells the model to fetch with mode=continuous:
+        // that fetch keeps the same session, its rounds and its interval.
+        return {
+          ...payload,
+          listen_mode: 'continuous',
+          continuous: publicSession(existing),
+          text: `${payload.text}\n伴听循环进行中（已续听 ${existing.rounds}/${existing.maxRounds} 轮），沿用原有间隔与上限。`,
+        }
+      }
       const intervalS = clampInteger(args?.interval_s, 25, 15, 60)
       const maxRounds = clampInteger(args?.max_rounds, 8, 1, 50)
       const session = armContinuousSession(state, { agent, intervalMs: intervalS * 1000, maxRounds, seconds })
@@ -804,6 +825,7 @@ export function armContinuousSession(state, { agent, intervalMs, maxRounds, seco
   const session = {
     agent,
     armed: true,
+    exhausted: false,
     rounds: 0,
     maxRounds,
     seconds,
@@ -811,12 +833,19 @@ export function armContinuousSession(state, { agent, intervalMs, maxRounds, seco
     pollMs,
     readTrackFn: readTrackFn ?? (state.readTrackFn ? () => state.readTrackFn(state.settings) : () => readTrack(state.settings)),
     cancelWaiters: new Set(),
-    disarm() {
-      if (!this.armed) return
+    disarm(reason = 'stopped') {
+      const wasArmed = this.armed
       this.armed = false
-      if (state.continuousSessions.get(agent) === this) state.continuousSessions.delete(agent)
-      for (const wake of this.cancelWaiters) wake()
-      this.cancelWaiters.clear()
+      if (reason === 'exhausted') {
+        // Keep the exhausted record visible so a post-cap fetch cannot rearm.
+        this.exhausted = true
+      } else if (state.continuousSessions.get(agent) === this) {
+        state.continuousSessions.delete(agent)
+      }
+      if (wasArmed || reason !== 'exhausted') {
+        for (const wake of this.cancelWaiters) wake()
+        this.cancelWaiters.clear()
+      }
     },
   }
   state.continuousSessions.set(agent, session)
@@ -838,6 +867,7 @@ export function disarmAllSessions(state) {
 function publicSession(session) {
   return {
     armed: session.armed,
+    exhausted: session.exhausted,
     rounds: session.rounds,
     max_rounds: session.maxRounds,
     interval_s: Math.round(session.intervalMs / 1000),
@@ -899,7 +929,7 @@ export function attachContinuous(ctx, state) {
     if (!session || !session.armed) return
     if (payload?.signal?.aborted) { session.disarm(); return }
     if (session.rounds >= session.maxRounds) {
-      session.disarm()
+      session.disarm('exhausted')
       return
     }
     if (hasUserPending(agent)) {
@@ -964,7 +994,7 @@ export function attachContinuous(ctx, state) {
     }
     session.rounds += 1
     agent.steer(continuousMessage(session, finalTrack))
-    if (session.rounds >= session.maxRounds) session.disarm()
+    if (session.rounds >= session.maxRounds) session.disarm('exhausted')
   }
   try {
     const dispose = ctx.on('agent/turn-stopping', onTurnStopping)
@@ -982,7 +1012,7 @@ export function continuousMessage(session, track) {
     source: { kind: 'plugin:listen-together:continuous', form: 'snapshot', sections: [{ name: HINT_SECTION, text: line }] },
     content: [{
       type: 'text',
-      text: `（伴听续听第 ${session.rounds}/${session.maxRounds} 轮）${line}。请调 listen_now 拉最近 ${session.seconds} 秒的音频，只讲新出现的增量，不要重复上一轮说过的话。`,
+      text: `（伴听续听第 ${session.rounds}/${session.maxRounds} 轮）${line}。请调用 listen_now（action: listen，mode: continuous，seconds: ${session.seconds}）拉最近 ${session.seconds} 秒的音频；这不会重置本轮续听。只讲新出现的增量，不要重复上一轮说过的话。`,
     }],
   }
 }

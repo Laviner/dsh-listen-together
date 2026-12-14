@@ -1,7 +1,7 @@
 {
-  "at": "2026-12-14T19:26:41.961Z",
+  "at": "2026-12-14T19:41:55.521Z",
   "files": {
-    "repo::index.js": "6182955c5e071a359dfbf93165a382812c2704e3051638a931ba457f84646d8e",
+    "repo::index.js": "fab4a8437e63c903f5be865675a0bffa5f2ffbef5afbbd0df0dbc349ea164493",
     "repo::scripts/audio_ring.py": "22f6a27d88fc7ebedd682605ce6c9b5ca3eb1015234085d7ec550d6f7cac4d4e",
     "repo::scripts/smtc_now.ps1": "da01d0b92c96600cc4f5f6ce4fb3426c21e39bcd44ff87030dae161b69d8af12",
     "repo::test/browser-helpers.mjs": "6d3073799dfc1dfbf0abda85a73bdb3182ca411b03bc52657b9cbd18d622dd70",
@@ -10,12 +10,14 @@
     "repo::test/check-smtc-selftest.mjs": "b06fbf48435a020b204ae2e94ef19b69b2c446ba7049f58657c7640556b1ea7d",
     "repo::test/proc-loopback-dump.ps1": "6b80c507787ad0cb319726fd7eb1a7c6bebb04eb30b3e3180f9fcc13861dc393",
     "repo::test/proc-loopback-test.ps1": "2f7c70bb912151125c292ff4a3659d24e5e4f2bd0c73e8cf0b76c14084aee462",
-    "repo::test/smoke.mjs": "9f766fb69430a0d09f5624ad6ef5dc5a3bca61a1f03d191f84f92030a7d77515",
+    "repo::test/real-listen-evidence.mjs": "b650d16b22e7f021706a8c6bbaf1125c9622739c81d7b7bb27d512c4c1cefc25",
+    "repo::test/smoke.mjs": "5c15440fbfec9b5c4abb727c6f69c36e4c624dfc0bb10da1396f2664138b713d",
+    "repo::test/smtc-control.ps1": "8ed175d894e2dfa1f81edf1e17c454f4104cc7fd859cb1821dc2f15c8b00c70b",
     "repo::docs/phase1-evidence.md": "23f143c19a5b34cae65834414bbc23fd709a3cf928742b4262c1014531a9f043",
-    "repo::docs/verify-s5.md": "431fa16e2cf9b2cb07d8a0c3d6400142e1d734347aebf0b649ba7f74cbf4ce01",
-    "repo::README.md": "91657b484477ee54ee265a8c8b1b940e70d84a6e3a06c1061b8c86caa5cd65c7"
+    "repo::docs/verify-s5.md": "b74a0a71159f3ed8b006ba54b32d5dd86db1e24798b6b056861e172ffad7fe68",
+    "repo::README.md": "6a83b43cda8ca379326bb5568871268ba51473bdc250aaccd3a34b98ae9be131"
   },
-  "count": 13,
+  "count": 15,
   "truncated": false,
   "missingRoots": [],
   "readErrors": 0,
