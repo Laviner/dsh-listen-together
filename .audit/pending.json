@@ -1,0 +1,29 @@
+{
+  "entries": [
+    {
+      "at": "2026-12-14T09:06:06.604Z",
+      "session": "session-f5359d4b-1898-441c-841c-547961d5ffe4",
+      "tool": "write",
+      "target": "audit.json",
+      "component": "dsh-listen-together",
+      "unconfirmed": true,
+      "changeState": "changed",
+      "evidence": "tool-result",
+      "eventId": "36f88db9f2423a9d82631ceadbd23b03b4618166a337acd957b35248e3175e41",
+      "callId": "call_req_azp111_01M9SWTCTP7VRA7RP80Q4WN170_0"
+    },
+    {
+      "at": "2026-12-14T09:06:22.352Z",
+      "session": "session-f5359d4b-1898-441c-841c-547961d5ffe4",
+      "tool": "edit",
+      "target": ".gitignore",
+      "component": "dsh-listen-together",
+      "unconfirmed": true,
+      "changeState": "changed",
+      "evidence": "tool-result",
+      "eventId": "fd0b94e7305c6d8e3284d51d82aed0fc0da3b5cf3b8a989d7a3111d47212d6f4",
+      "callId": "call_req_azp111_01M9SWV2WN4J19GMN7KNTG669B_0"
+    }
+  ],
+  "updatedAt": "2026-12-14T09:06:22.358Z"
+}

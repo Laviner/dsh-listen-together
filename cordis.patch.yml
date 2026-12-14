@@ -1,0 +1,35 @@
+# Bundle patch layer for dsh-listen-together.
+#
+# The row loads index.js as the Cordis host plugin. Nothing is injected into a
+# session until /listen on or a listen_now call; the audio capture service only
+# starts on first use.
+#
+# Model ids are matched by regex, never by a hardcoded allowlist: a new audio
+# model works as soon as its id matches one of these patterns.
+- insert:
+    - id: listen-together
+      name: '@local/dsh-listen-together'
+      config:
+        enabled: true
+        # Empty means auto-detect: config value -> DSH env -> python -> py -3 ->
+        # the usual install roots.
+        pythonPath: ''
+        port: 38651
+        bufferSeconds: 30
+        keepClips: 3
+        minSeconds: 5
+        maxSeconds: 30
+        defaultSeconds: 20
+        # Loopback capture of the default output device. Set true to fall back to
+        # the default microphone when the output device is unreadable (Dolby
+        # Atmos hardware bypass, WASAPI exclusive mode).
+        fallbackMic: false
+        # Seconds a snapshot waits for the service to answer before giving up.
+        requestTimeoutMs: 4000
+        audioModelPatterns:
+          - '^gemini-'
+          - 'astra'
+          - 'audio'
+          - '^kimi-'
+          - '^k[0-9]'
+        injectHintOnListen: true

@@ -1,0 +1,7 @@
+node_modules/
+.audit/
+__pycache__/
+*.pyc
+*.wav
+.tmp/
+*.log

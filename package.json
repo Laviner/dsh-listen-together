@@ -1,0 +1,39 @@
+{
+  "name": "@local/dsh-listen-together",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Let DSH listen along on Windows: a 30-second WASAPI loopback ring buffer plus SMTC track lookup, exposed as one listen_now tool.",
+  "license": "MIT",
+  "exports": {
+    ".": "./index.js"
+  },
+  "files": [
+    "index.js",
+    "scripts/audio_ring.py",
+    "scripts/smtc_now.ps1",
+    "cordis.patch.yml",
+    "README.md",
+    "LICENSE"
+  ],
+  "scripts": {
+    "test": "node test/smoke.mjs"
+  },
+  "engines": {
+    "node": ">=20"
+  },
+  "keywords": [
+    "deepseek",
+    "deepseek-harness",
+    "dsh",
+    "dsh-plugin",
+    "audio",
+    "wasapi",
+    "smtc"
+  ],
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    }
+  }
+}

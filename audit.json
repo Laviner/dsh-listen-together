@@ -1,0 +1,34 @@
+{
+  "schemaVersion": 1,
+  "project": "dsh-listen-together",
+  "components": [
+    {
+      "id": "dsh-listen-together",
+      "title": "DSH 伴听插件：listen_now 工具、SMTC 曲目识别、WASAPI 环形缓冲",
+      "paths": [
+        "./"
+      ],
+      "depends_on": [],
+      "gates": [
+        "g-index-syntax",
+        "g-index-tests"
+      ]
+    }
+  ],
+  "criticalChains": [],
+  "gates": [
+    {
+      "id": "g-index-syntax",
+      "title": "插件入口语法检查",
+      "cmd": "node --check index.js",
+      "expect": "exit0"
+    },
+    {
+      "id": "g-index-tests",
+      "title": "配置归一与模型正则单测",
+      "cmd": "node --test test/smoke.mjs",
+      "expect": "exit0"
+    }
+  ],
+  "ignore": []
+}
