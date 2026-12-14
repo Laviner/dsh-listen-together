@@ -445,18 +445,34 @@ export async function captureSnapshot(state, seconds, hooks = {}, options = {}) 
       text: '音频设备不可用（被独占或走硬件旁路），拿不到回环。',
     }
   }
+  // A freshly started service answers /status before the ring has data, and a
+  // first call asking for 20 s cannot wait in a tool call. Give the buffer a
+  // short chance, then slice whatever it already holds and say so.
+  let buffered = Number(status.buffered_sec ?? 0)
+  const deadline = Date.now() + state.settings.requestTimeoutMs
+  while (buffered < 1.5 && Date.now() < deadline) {
+    await delay(200)
+    try {
+      buffered = Number((await requestJson(state.settings.port, '/status', 800)).buffered_sec ?? 0)
+    } catch {
+      break
+    }
+  }
+  const available = Math.floor(buffered - 0.5)
+  const effective = available >= 1 && available < seconds ? available : seconds
   let payload
   try {
-    payload = await requestJson(state.settings.port, `/snapshot?seconds=${seconds}`, state.settings.requestTimeoutMs)
+    payload = await requestJson(state.settings.port, `/snapshot?seconds=${effective}`, state.settings.requestTimeoutMs)
   } catch {
     return { ok: false, track: track ?? null, audio: null, error: 'service_unavailable', text: '音频服务没有响应 /snapshot。' }
   }
   if (payload?.ok === true && typeof payload.path === 'string') {
+    const note = effective < seconds ? `（缓冲只有 ${buffered.toFixed(1)} 秒，先切最近 ${effective} 秒）` : ''
     return {
       ok: true,
       track: track ?? null,
       audio: { path: payload.path, bytes: payload.bytes, peak: payload.peak, seconds: payload.seconds },
-      text: `已切出最近 ${payload.seconds} 秒：${payload.path}（peak ${Number(payload.peak).toFixed(4)}）`,
+      text: `已切出最近 ${payload.seconds} 秒${note}：${payload.path}（peak ${Number(payload.peak).toFixed(4)}）`,
     }
   }
   return {

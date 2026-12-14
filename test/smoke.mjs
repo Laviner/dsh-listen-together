@@ -123,6 +123,64 @@ test('catalog modalities outrank id patterns when both answer', () => {
   assert.equal(unknown.reason, 'model_catalog_no_audio')
 })
 
+test('catalog audio wins even when no pattern matches the model id', () => {
+  const settings = normalizeConfig({})
+  const declared = planDelivery({ modelId: 'future-gemini-5', patterns: settings.audioModelPatterns, provider: 'antigravity', modalities: ['text', 'audio'] })
+  assert.equal(declared.mode, 'audio')
+  assert.equal(declared.reason, 'model_catalog_audio')
+  assert.equal(declared.transport, 'path')
+})
+
+test('patterns cover the configured families and reject strangers', () => {
+  const patterns = normalizeConfig({}).audioModelPatterns
+  assert.equal(matchesAudioModel('gemini-4-pro', patterns), true)
+  assert.equal(matchesAudioModel('k2-future', patterns), true)
+  assert.equal(matchesAudioModel('astra-voice', patterns), true)
+  assert.equal(matchesAudioModel('deepseek-v4.1-flash', patterns), false)
+  assert.equal(matchesAudioModel('', patterns), false)
+})
+
+test('an unsupported route never receives the audio path', async () => {
+  const settings = normalizeConfig({})
+  const delivery = planDelivery({ modelId: 'deepseek-v4.1-flash', patterns: settings.audioModelPatterns, provider: 'deepseek', modalities: ['text'] })
+  const composed = await composeSnapshot({ ok: false, track: null, audio: null, error: 'audio_unavailable', text: '拿不到音频。' }, delivery, { settings }, {})
+  assert.equal(composed.mode, 'caption')
+  assert.equal(composed.ok, false)
+  assert.equal(composed.audio, null)
+  assert.doesNotMatch(composed.text, /\.wav|C:[/\\]/)
+  assert.match(composed.text, /不支持音频输入/)
+})
+
+test('continuous off never steers even with music playing', async () => {
+  const settings = normalizeConfig({ continuous: false })
+  const state = { settings, steerStreak: 0, trackCache: { at: Date.now(), track: { active: true, title: '晴天' } } }
+  let handler = null
+  attachContinuous({ on: (event, listener) => { if (event === 'agent/turn-stopping') handler = listener; return () => {} } }, state)
+  const steered = []
+  await handler({ agent: { steer: (message) => steered.push(message) }, turn: 1, signal: { aborted: false } })
+  assert.equal(steered.length, 0)
+  assert.equal(state.steerStreak, 0)
+})
+
+test('continuous resumes counting after a pause and returns to zero on stop', async () => {
+  const settings = normalizeConfig({ continuous: true, continuousMaxSteers: 3 })
+  const state = { settings, steerStreak: 0, trackCache: { at: Date.now(), track: { active: true, title: '晴天' } } }
+  const steered = []
+  const agent = { steer: (message) => steered.push(message) }
+  let handler = null
+  attachContinuous({ on: (event, listener) => { if (event === 'agent/turn-stopping') handler = listener; return () => {} } }, state)
+  await handler({ agent, turn: 1, signal: { aborted: false } })
+  await handler({ agent, turn: 1, signal: { aborted: false } })
+  assert.equal(steered.length, 2)
+  state.trackCache = { at: Date.now(), track: { active: false } }
+  await handler({ agent, turn: 1, signal: { aborted: false } })
+  assert.equal(state.steerStreak, 0, 'pause resets the streak')
+  state.trackCache = { at: Date.now(), track: { active: true, title: '晴天' } }
+  await handler({ agent, turn: 1, signal: { aborted: false } })
+  assert.equal(steered.length, 3, 'playback again steers again')
+  assert.match(steered[2].content[0].text, /第 1 次/)
+})
+
 test('captureSnapshot skips the service when only text is wanted', async () => {
   const state = { settings: normalizeConfig({}), service: null, python: null, lastStatus: null }
   const result = await captureSnapshot(state, 20, {
