@@ -1,33 +1,48 @@
-# s5 本机验证记录（2026-12-15）
+# s5 本机验证记录（rev 11，2026-12-15）
 
 环境：Windows 11（10.0.26300），系统默认端点 SAMSUNG (NVIDIA High Definition Audio) 回环 48 kHz / 8 ch，DSH 0.3.0-rc.1，Python 3.15.2 + pyaudiowpatch 0.2.12.9。
 
 ## 单测
 
-`node test/smoke.mjs`：23 tests / 23 pass。
+`PYTHON=C:/Python315/python.exe node --test test/smoke.mjs`：**31 tests / 31 pass**。
 
-- 模型门控：目录声明 `inputModalities` 带 `audio` 时即使 id 不命中正则也走音频（`model_catalog_audio`，antigravity 用 `path`）；目录明确声明 `text` 时正则可以命中也不给音频（`model_catalog_no_audio`）；目录缺答案时才用 `audioModelPatterns` 兜底（`gemini-4-pro`、`k2-future`、`astra-voice` 命中，`deepseek-v4.1-flash` 与空 id 不命中）；caption 路由的输出里没有 `.wav` 路径。
-- 每轮提示：`agent/pre-step` 注入一行在用户消息之前，同一行不重复；`injectHintOnListen: false` 时不注入。
-- 伴听循环：`agent/turn-stopping` 时歌还在放才 `agent.steer(...)`，消息源 `plugin:listen-together:continuous`，文本带续听次数；`continuous: false` 永不 steer；暂停（`active: false`）清零计数且不 steer；达到 `continuousMaxSteers` 停止；`signal.aborted` 不 steer；`attachAudio` 走附件通道。
+- 公开工具 schema：`action: listen|stop|status`、`mode: once|continuous`、`seconds 5..30`、`interval_s 15..60`、`max_rounds 1..50`，`required: ['action']`，`additionalProperties: false`。配置里不再有 `continuous` / `continuousMaxSteers`。
+- 能力门控：`audioReadProviders` 默认 `['antigravity']`；`planDelivery` 要求“模型接受音频输入（目录 `inputModalities` 优先，缺答案才看 `audioModelPatterns`）且路由可读二进制音频”同时成立才给 `audio/path`。id 命中正则但路由不在白名单（如 `openai/gemini-4-neon`）→ `mode: caption`、`reason: route_cannot_read_audio`、`audio: null`、无路径泄露；工具级用例同时断言 `captureFn` 只收到 `wantAudio: false` 且不装续听循环。
+- 会话级续听状态机（`armContinuousSession` / `attachContinuous` / `disarmSession`，每个 agent 对象一份）：
+  - 未通过工具启动 continuous 的会话永不 steer；
+  - 启动后等 `interval_s` 才 steer，一条 `plugin:listen-together:continuous` 消息，带“第 n/max 轮”、歌名歌手，`rounds` 递增；
+  - 等待中歌名或歌手变化（切歌）→ 提前唤醒，4000 ms 间隔的用例在 1 s 内完成（实际约 30 ms）；
+  - 等待中暂停（`active:false`）→ 拆循环不 steer；
+  - inbox 有用户消息（`nextTurn`/`nextStep` 中 `source.kind === 'user'`）→ 拆循环不 steer；
+  - `action=stop`（公共工具）在等待中调用 → 等待立刻结束、不 steer、返回 `disarmed: true`；
+  - abort 信号在等待中置位 → 拆循环不 steer；
+  - `max_rounds: 2` → 两轮后自动拆，第三次 turn-stopping 不再 steer；另一会话独立起自己的循环；
+  - 新一轮 pre-step 出现用户消息 → 该会话循环被拆；`mode=once` 调用也会结束本会话先前装上的循环；
+  - 公共工具 `action=listen, mode=continuous` 回 `continuous: {armed, rounds, max_rounds, interval_s, seconds}`，`action=status` 能读回，`action=stop` 拆除。
 
-## 真机实测
+## 正常工具路径真机实测（`test/real-listen-evidence.mjs`）
 
-### Apple Music（系统当前会话）
+脚本直接调用插件注册的 `listen_now` 工具 `execute()`，路由由 `exec.agent.model.current()` 给出，采集走真实 `audio_ring.py` 服务；没有任何标题过滤或测试专用钩子。每个场景先跑“非白名单路由”负例，再跑“antigravity 路由”正例。
 
-- 播放中抓 5 秒：`ok: true`，曲目 `妈妈 - 邱比 — 大放`，`source: smtc`，端点 `peak 0.4378`。
-- 产物：`clip-20261215-032404-558404.wav`，960,044 B / 960,000 B 数据，48 kHz / 2 ch / 16-bit PCM，峰值比 0.513，1536 kbps。
-- 首次调用缓冲还没积累时，`captureSnapshot` 会在 `requestTimeoutMs` 内等缓冲到 1.5 秒，再按已有秒数切片并在文本里说明「缓冲只有 X 秒，先切最近 N 秒」；这次 5.6 秒等待后直接切满 5 秒。
+### Apple Music 单独播放（场景 `am`）
 
-### 浏览器真实播放（Chrome，屏幕外窗口，播放 evidence 里那段 48 kHz 立体声实例样本）
+- 负例 `openai/gemini-4-neon`：`mode: caption`、`reason: route_cannot_read_audio`、`audio: null`、`service_started: false`，文本只有 `孽缘 - 邱比 — 大放（进度 2:56/4:55）` 与原因。
+- 正例 `antigravity/gemini-4-neon`：`ok: true`、`mode: audio`、`delivery.reason: pattern_match`；曲目 `孽缘 - 邱比 — 大放`（`source: smtc, status: playing`）；WAV 960,044 B（数据 960,000 B）、48 kHz / 2 ch / 16-bit / 5.00 s、峰值比 **0.3754**。
+- 证据：`evidence/rev11-am-2026-12-14-19-34-15.json`、`evidence/rev11-am-2026-12-14-19-34-15.wav`。
 
-- 同时有 Apple Music 在放时，`smtc_now.ps1 -ExpectTitle 'LT Browser Real'` 返回该 Chrome 会话：`active: true, source: smtc, title: LT Browser Real, artist: Evidence, status: playing`。
-- 不带过滤时 OS 的「当前会话」是 Apple Music 的 `妈妈`，说明 `GetCurrentSession` 只取系统当前那一条，多会话并存时由标题过滤选择。
-- 浏览器在放时 `captureSnapshot(5)` 同样拿到 `ok: true` 与 960,000 B WAV（峰值含当时 Apple Music 的混音 0.4201）。
+### Chrome 单独播放（场景 `chrome`）
 
-### 独占 / Atmos 旁路
+- 先用 `test/smtc-control.ps1 -Action pause -Match AppleMusic` 通过 SMTC `TryPauseAsync` 停住 Apple Music，`smtc_now.ps1` 随即 `active:false, reason:no_playing_session`；之后才启动 Chrome（屏幕外、独立临时 profile、autoplay），页面是 `test/browser-player.html`，`src=/evidence/sample-am-20261215-0258-48k-stereo.wav`，元数据 `title=LT Chrome Alone, artist=Local Evidence`。
+- 负例：轨道 `LT Chrome Alone - Local Evidence`，`mode: caption`、`audio: null`、`service_started: false`。
+- 正例：`ok: true`、`mode: audio`；`track: LT Chrome Alone - Local Evidence`、`source: smtc`、`status: playing`、`app: Chrome.127.0.0.1_layer.html...`；WAV 960,044 B（数据 960,000 B）、48 kHz / 2 ch / 16-bit / 5.00 s、峰值比 **0.2903**。这份 WAV 回环到的是当时唯一在放的 Chrome，不混 Apple Music。
+- 证据：`evidence/rev11-chrome-2026-12-14-19-34-26.json`、`evidence/rev11-chrome-2026-12-14-19-34-26.wav`。
+- 结束清理：按 profile 结束测试 Chrome、停采集服务、删除临时 profile；然后用 SMTC `TryPlayAsync` 恢复 Apple Music，`smtc-control.ps1 -Action status` 确认回到 `Playing`。
 
-本机不能为了测试再次独占端点（会把 Dolby Access 链路抢走，用户就没声了）。该路径沿用阶段一的通用错误语义：`audio_ring.py --probe` 打不开默认回环时返回 `ok:false, error:'device_unavailable'`；HTTP 层 503 `audio_unavailable` + `audio_unavailable_reason`；由 `g-py-selftest` 的 `--simulate-device-error device_unavailable` 钩子验证，证据里标注为模拟。实测中默认回环在正常共享模式下可稳定打开。
+## 边界（沿用阶段一结论）
+
+- 默认回环打不开（独占、Atmos 硬件旁路等）统一报 `audio_unavailable_reason: device_unavailable`，不猜原因、不写静音假文件；测试只用 `audio_ring.py --simulate-device-error device_unavailable` 钩子验证该语义，不为了测试去独占用户正在用的端点。
+- 续听循环的真实 turn-stopping / steer 生命周期由导出的状态机函数在单测里覆盖；真机验证聚焦“工具正常路径返回的曲目与 WAV”。`injectHintOnListen` 的每轮一行提示仍默认开，与续听循环互不依赖。
 
 ## 门
 
-`audit_check`（dsh-listen-together）：6/6 PASS。
+`audit_check`（dsh-listen-together）：见账本最近一次运行；g-index-syntax、g-index-tests、g-smtc-selftest、g-ps-selftest、g-py-syntax、g-py-selftest 全量跑。

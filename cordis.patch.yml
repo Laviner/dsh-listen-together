@@ -34,8 +34,8 @@
           - '^k[0-9]'
         injectHintOnListen: true
         attachAudio: false
-        # When the stop boundary arrives with music still playing, steer one
-        # continuation message instead of closing the turn. Off by default: an
-        # unattended playlist must not keep a turn alive without a person.
-        continuous: false
-        continuousMaxSteers: 12
+        # Routes allowed to receive an audio path. Only providers whose built-in
+        # tool can read binary audio files belong here; every other route gets
+        # the track caption and never starts capture.
+        audioReadProviders:
+          - antigravity

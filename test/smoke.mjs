@@ -3,11 +3,13 @@ import test from 'node:test'
 
 import {
   apply,
+  armContinuousSession,
   attachContinuous,
   attachTurnHint,
   captureSnapshot,
   composeSnapshot,
   continuousMessage,
+  disarmSession,
   formatTrackLine,
   hintLine,
   listenNowTool,
@@ -28,6 +30,8 @@ test('defaults compile and clamp nothing', () => {
   assert.equal(settings.defaultSeconds, 20)
   assert.equal(settings.audioModelPatterns.length, 5)
   assert.ok(settings.audioModelPatterns.every((pattern) => pattern instanceof RegExp))
+  assert.deepEqual(settings.audioReadProviders, ['antigravity'])
+  assert.equal('continuous' in settings, false, 'continuous is armed per session through the tool, not by config')
 })
 
 test('unknown model ids can be added by pattern alone', () => {
@@ -44,6 +48,8 @@ test('out-of-range values fail at load, not at first use', () => {
   assert.throws(() => normalizeConfig({ defaultSeconds: 99 }), /defaultSeconds/)
   assert.throws(() => normalizeConfig({ audioModelPatterns: ['('] }), /does not compile/)
   assert.throws(() => normalizeConfig({ audioModelPatterns: [] }), /non-empty/)
+  assert.throws(() => normalizeConfig({ audioReadProviders: 'antigravity' }), /array/)
+  assert.throws(() => normalizeConfig({ audioReadProviders: [''] }), /non-empty/)
 })
 
 test('python candidates put config first and dedupe', () => {
@@ -82,10 +88,17 @@ test('audio model matching never hardcodes a model list', () => {
   assert.equal(audio.transport, 'path')
   assert.equal(audio.reason, 'pattern_match')
   const relay = planDelivery({ modelId: 'gpt-6.3-astra', patterns: settings.audioModelPatterns, provider: 'openai' })
-  assert.equal(relay.transport, 'path+attachment')
+  assert.equal(relay.mode, 'caption')
+  assert.equal(relay.transport, 'none')
+  assert.equal(relay.reason, 'route_cannot_read_audio')
   const catalog = planDelivery({ modelId: 'mystery-1', patterns: settings.audioModelPatterns, provider: 'openai', modalities: ['audio'] })
-  assert.equal(catalog.mode, 'audio')
-  assert.equal(catalog.reason, 'model_catalog_audio')
+  assert.equal(catalog.mode, 'caption', 'catalog audio alone is not enough without a binary audio reader')
+  assert.equal(catalog.reason, 'route_cannot_read_audio')
+  const catalogReadable = planDelivery({ modelId: 'mystery-1', patterns: settings.audioModelPatterns, provider: 'antigravity', modalities: ['audio'], canReadAudio: true })
+  assert.equal(catalogReadable.mode, 'audio')
+  assert.equal(catalogReadable.reason, 'model_catalog_audio')
+  const configured = planDelivery({ modelId: 'gemini-4-neon', patterns: settings.audioModelPatterns, provider: 'custom', canReadAudio: true })
+  assert.equal(configured.mode, 'audio')
   const refused = planDelivery({ modelId: 'deepseek-v4.1-flash', patterns: settings.audioModelPatterns, provider: 'openai', modalities: ['text', 'image'] })
   assert.equal(refused.mode, 'caption')
   assert.equal(refused.reason, 'model_catalog_no_audio')
@@ -115,9 +128,12 @@ test('catalog modalities outrank id patterns when both answer', () => {
   const byCatalog = planDelivery({ modelId: 'gemini-4-neon', patterns: settings.audioModelPatterns, provider: 'antigravity', modalities: ['text'] })
   assert.equal(byCatalog.mode, 'caption')
   assert.equal(byCatalog.reason, 'model_catalog_no_audio')
-  const byPattern = planDelivery({ modelId: 'mystery-audio-model', patterns: settings.audioModelPatterns, provider: 'openai' })
+  const byPattern = planDelivery({ modelId: 'mystery-audio-model', patterns: settings.audioModelPatterns, provider: 'antigravity' })
   assert.equal(byPattern.mode, 'audio')
   assert.equal(byPattern.reason, 'pattern_match')
+  const unreadable = planDelivery({ modelId: 'gemini-4-neon', patterns: settings.audioModelPatterns, provider: 'openai', modalities: ['audio', 'text'] })
+  assert.equal(unreadable.mode, 'caption')
+  assert.equal(unreadable.reason, 'route_cannot_read_audio')
   const unknown = planDelivery({ modelId: 'mystery-unknown-model', patterns: settings.audioModelPatterns, provider: 'openai', modalities: [] })
   assert.equal(unknown.mode, 'caption')
   assert.equal(unknown.reason, 'model_catalog_no_audio')
@@ -151,34 +167,243 @@ test('an unsupported route never receives the audio path', async () => {
   assert.match(composed.text, /不支持音频输入/)
 })
 
-test('continuous off never steers even with music playing', async () => {
-  const settings = normalizeConfig({ continuous: false })
-  const state = { settings, steerStreak: 0, trackCache: { at: Date.now(), track: { active: true, title: '晴天' } } }
+// --- session-level continuous state machine -------------------------------
+
+function testAgent(steered, inbox = { nextTurn: [], nextStep: [] }) {
+  return { steer: (message) => steered.push(message), inbox }
+}
+
+function testExec(agent, provider = 'antigravity', model = 'gemini-4-neon') {
+  agent.model = { current: () => ({ provider, model }) }
+  return { agent }
+}
+
+function testCtxWithStop() {
   let handler = null
-  attachContinuous({ on: (event, listener) => { if (event === 'agent/turn-stopping') handler = listener; return () => {} } }, state)
+  const ctx = { on: (event, listener) => { if (event === 'agent/turn-stopping') handler = listener; return () => {} } }
+  return { ctx, handler: () => handler }
+}
+
+const playing = (title = '晴天', artist = '周杰伦') => ({ active: true, source: 'smtc', title, artist, status: 'playing' })
+
+test('a session that never started continuous listen never steers', async () => {
+  const state = { settings: normalizeConfig({}), continuousSessions: new Map() }
+  const { ctx, handler } = testCtxWithStop()
+  attachContinuous(ctx, state)
   const steered = []
-  await handler({ agent: { steer: (message) => steered.push(message) }, turn: 1, signal: { aborted: false } })
+  const agent = testAgent(steered)
+  await handler()({ agent, turn: 1, signal: { aborted: false } })
   assert.equal(steered.length, 0)
-  assert.equal(state.steerStreak, 0)
 })
 
-test('continuous resumes counting after a pause and returns to zero on stop', async () => {
-  const settings = normalizeConfig({ continuous: true, continuousMaxSteers: 3 })
-  const state = { settings, steerStreak: 0, trackCache: { at: Date.now(), track: { active: true, title: '晴天' } } }
+test('continuous waits interval_s then steers one fresh listening step', async () => {
+  const state = { settings: normalizeConfig({}), continuousSessions: new Map(), readTrackFn: async () => playing() }
+  const { ctx, handler } = testCtxWithStop()
+  attachContinuous(ctx, state)
   const steered = []
-  const agent = { steer: (message) => steered.push(message) }
-  let handler = null
-  attachContinuous({ on: (event, listener) => { if (event === 'agent/turn-stopping') handler = listener; return () => {} } }, state)
-  await handler({ agent, turn: 1, signal: { aborted: false } })
-  await handler({ agent, turn: 1, signal: { aborted: false } })
+  const agent = testAgent(steered)
+  const session = armContinuousSession(state, { agent, intervalMs: 60, maxRounds: 3, seconds: 10, pollMs: 5 })
+  assert.equal(session.armed, true)
+  const started = Date.now()
+  await handler()({ agent, turn: 0, signal: { aborted: false } })
+  const waited = Date.now() - started
+  assert.ok(waited >= 45, `should wait the interval, waited ${waited} ms`)
+  assert.equal(steered.length, 1)
+  assert.equal(steered[0].source.kind, 'plugin:listen-together:continuous')
+  assert.match(steered[0].content[0].text, /伴听续听第 1\/3 轮/)
+  assert.match(steered[0].content[0].text, /晴天 - 周杰伦/)
+  assert.equal(session.rounds, 1)
+  session.disarm()
+})
+
+test('a track change wakes the wait early', async () => {
+  const tracks = [playing('晴天'), playing('晴天'), playing('七里香'), playing('七里香')]
+  let i = 0
+  const state = { settings: normalizeConfig({}), continuousSessions: new Map() }
+  const { ctx, handler } = testCtxWithStop()
+  attachContinuous(ctx, state)
+  const steered = []
+  const agent = testAgent(steered)
+  const session = armContinuousSession(state, { agent, intervalMs: 4000, maxRounds: 3, seconds: 10, pollMs: 10, readTrackFn: async () => tracks[Math.min(i++, tracks.length - 1)] })
+  const started = Date.now()
+  await handler()({ agent, turn: 0, signal: { aborted: false } })
+  const waited = Date.now() - started
+  assert.equal(steered.length, 1)
+  assert.ok(waited < 1000, `track change should wake before the interval, waited ${waited} ms`)
+  assert.match(steered[0].content[0].text, /七里香/)
+  session.disarm()
+})
+
+test('continuous stops without steering when the user has pending input', async () => {
+  const state = { settings: normalizeConfig({}), continuousSessions: new Map(), readTrackFn: async () => playing() }
+  const { ctx, handler } = testCtxWithStop()
+  attachContinuous(ctx, state)
+  const steered = []
+  const inbox = { nextTurn: [{ source: { kind: 'user' } }], nextStep: [] }
+  const agent = testAgent(steered, inbox)
+  const session = armContinuousSession(state, { agent, intervalMs: 20, maxRounds: 3, seconds: 10, pollMs: 5 })
+  await handler()({ agent, turn: 0, signal: { aborted: false } })
+  assert.equal(steered.length, 0)
+  assert.equal(session.armed, false)
+})
+
+test('continuous stops without steering when playback pauses during the wait', async () => {
+  const tracks = [playing(), playing(), { active: false }]
+  let i = 0
+  const state = { settings: normalizeConfig({}), continuousSessions: new Map() }
+  const { ctx, handler } = testCtxWithStop()
+  attachContinuous(ctx, state)
+  const steered = []
+  const agent = testAgent(steered)
+  const session = armContinuousSession(state, { agent, intervalMs: 60, maxRounds: 3, seconds: 10, pollMs: 5, readTrackFn: async () => tracks[Math.min(i++, tracks.length - 1)] })
+  await handler()({ agent, turn: 0, signal: { aborted: false } })
+  assert.equal(steered.length, 0)
+  assert.equal(session.armed, false)
+})
+
+test('stop during the wait disarms and never steers', async () => {
+  const state = { settings: normalizeConfig({}), continuousSessions: new Map(), readTrackFn: async () => playing() }
+  const { ctx, handler } = testCtxWithStop()
+  attachContinuous(ctx, state)
+  const steered = []
+  const agent = testAgent(steered)
+  const session = armContinuousSession(state, { agent, intervalMs: 80, maxRounds: 3, seconds: 10, pollMs: 5 })
+  const running = handler()({ agent, turn: 0, signal: { aborted: false } })
+  await new Promise((resolve) => setTimeout(resolve, 15))
+  const tool = listenNowTool(state, { get: () => null }, {})
+  const stopped = await tool.execute({ action: 'stop' }, { agent })
+  assert.equal(stopped.disarmed, true)
+  await running
+  assert.equal(steered.length, 0)
+  assert.equal(session.armed, false)
+})
+
+test('aborting during the wait disarms and never steers', async () => {
+  const state = { settings: normalizeConfig({}), continuousSessions: new Map(), readTrackFn: async () => playing() }
+  const { ctx, handler } = testCtxWithStop()
+  attachContinuous(ctx, state)
+  const steered = []
+  const agent = testAgent(steered)
+  const session = armContinuousSession(state, { agent, intervalMs: 80, maxRounds: 3, seconds: 10, pollMs: 5 })
+  const signal = { aborted: false }
+  const running = handler()({ agent, turn: 0, signal })
+  await new Promise((resolve) => setTimeout(resolve, 15))
+  signal.aborted = true
+  await running
+  assert.equal(steered.length, 0)
+  assert.equal(session.armed, false)
+})
+
+test('continuous stops at max_rounds and resets nothing for a new session', async () => {
+  const state = { settings: normalizeConfig({}), continuousSessions: new Map(), readTrackFn: async () => playing() }
+  const { ctx, handler } = testCtxWithStop()
+  attachContinuous(ctx, state)
+  const steered = []
+  const agent = testAgent(steered)
+  const session = armContinuousSession(state, { agent, intervalMs: 1, maxRounds: 2, seconds: 10, pollMs: 1 })
+  await handler()({ agent, turn: 0, signal: { aborted: false } })
+  await handler()({ agent, turn: 0, signal: { aborted: false } })
+  await handler()({ agent, turn: 0, signal: { aborted: false } })
   assert.equal(steered.length, 2)
-  state.trackCache = { at: Date.now(), track: { active: false } }
-  await handler({ agent, turn: 1, signal: { aborted: false } })
-  assert.equal(state.steerStreak, 0, 'pause resets the streak')
-  state.trackCache = { at: Date.now(), track: { active: true, title: '晴天' } }
-  await handler({ agent, turn: 1, signal: { aborted: false } })
-  assert.equal(steered.length, 3, 'playback again steers again')
-  assert.match(steered[2].content[0].text, /第 1 次/)
+  assert.equal(session.armed, false)
+  // A different session is independent and can arm its own loop.
+  const other = testAgent(steered)
+  const otherSession = armContinuousSession(state, { agent: other, intervalMs: 1, maxRounds: 1, seconds: 10, pollMs: 1 })
+  await handler()({ agent: other, turn: 0, signal: { aborted: false } })
+  assert.equal(steered.length, 3)
+  assert.equal(otherSession.armed, false)
+})
+
+test('a new user message disarms the session loop at the pre-step seam', async () => {
+  const state = { settings: normalizeConfig({}), continuousSessions: new Map(), lastHint: '', trackCache: { at: Date.now(), track: playing() }, readTrackFn: async () => playing() }
+  let preStep = null
+  const ctx = { on: (event, handler) => { if (event === 'agent/pre-step') preStep = handler; return () => {} } }
+  attachTurnHint(ctx, state)
+  const steered = []
+  const agent = testAgent(steered)
+  const session = armContinuousSession(state, { agent, intervalMs: 1000, maxRounds: 3, seconds: 10 })
+  const decision = { kind: 'enter', messages: [{ source: { kind: 'user' }, content: [] }] }
+  await preStep({ agent, signal: { aborted: false }, turn: 1 }, async () => decision)
+  assert.equal(session.armed, false)
+})
+
+test('a once call ends a loop this session had armed earlier', async () => {
+  const settings = normalizeConfig({})
+  const state = {
+    settings, continuousSessions: new Map(), service: null, python: null, lastStatus: null,
+    readTrackFn: async () => playing(),
+    captureFn: async () => ({ ok: true, track: playing(), audio: { path: 'C:/tmp/slice.wav', peak: 0.2, seconds: 5 }, text: '已切出最近 5 秒。' }),
+  }
+  const agent = testAgent([])
+  const tool = listenNowTool(state, { get: () => null }, {})
+  const exec = testExec(agent)
+  const first = await tool.execute({ action: 'listen', mode: 'once', seconds: 5 }, exec)
+  assert.equal(first.mode, 'audio')
+  const session = armContinuousSession(state, { agent, intervalMs: 1000, maxRounds: 3, seconds: 10 })
+  assert.equal(session.armed, true)
+  const second = await tool.execute({ action: 'listen', mode: 'once', seconds: 5 }, exec)
+  assert.equal(second.listen_mode, 'once')
+  assert.equal(session.armed, false)
+})
+
+test('listen_now cannot be called without an action and exposes the rev 11 schema', () => {
+  const settings = normalizeConfig({})
+  const state = { settings, continuousSessions: new Map(), service: null, python: null, lastStatus: null }
+  const tool = listenNowTool(state, { get: () => null }, {})
+  assert.deepEqual(tool.parameters.properties.action.enum, ['listen', 'stop', 'status'])
+  assert.deepEqual(tool.parameters.properties.mode.enum, ['once', 'continuous'])
+  assert.equal(tool.parameters.properties.seconds.minimum, 5)
+  assert.equal(tool.parameters.properties.seconds.maximum, 30)
+  assert.equal(tool.parameters.properties.interval_s.minimum, 15)
+  assert.equal(tool.parameters.properties.interval_s.maximum, 60)
+  assert.equal(tool.parameters.properties.max_rounds.minimum, 1)
+  assert.deepEqual(tool.parameters.required, ['action'])
+  assert.equal(tool.parameters.additionalProperties, false)
+})
+
+test('listen action=listen mode=continuous arms a session loop the public tool can stop', async () => {
+  const settings = normalizeConfig({})
+  const state = {
+    settings, continuousSessions: new Map(), service: null, python: null, lastStatus: null,
+    readTrackFn: async () => playing(),
+    captureFn: async () => ({ ok: true, track: playing(), audio: { path: 'C:/tmp/slice.wav', peak: 0.2, seconds: 10 }, text: '已切出最近 10 秒。' }),
+  }
+  const steered = []
+  const agent = testAgent(steered)
+  const tool = listenNowTool(state, { get: () => null }, {})
+  const exec = testExec(agent)
+  const armed = await tool.execute({ action: 'listen', mode: 'continuous', seconds: 10, interval_s: 15, max_rounds: 3 }, exec)
+  assert.equal(armed.ok, true)
+  assert.equal(armed.listen_mode, 'continuous')
+  assert.deepEqual(armed.continuous, { armed: true, rounds: 0, max_rounds: 3, interval_s: 15, seconds: 10 })
+  assert.equal(state.continuousSessions.get(agent).intervalMs, 15000)
+  const status = await tool.execute({ action: 'status' }, exec)
+  assert.equal(status.continuous.armed, true)
+  const stopped = await tool.execute({ action: 'stop' }, exec)
+  assert.equal(stopped.disarmed, true)
+  assert.equal(state.continuousSessions.has(agent), false)
+})
+
+test('a route matched by pattern but without a binary audio reader gets only the caption and no capture', async () => {
+  const settings = normalizeConfig({})
+  const calls = []
+  const state = {
+    settings, continuousSessions: new Map(), service: null, python: null, lastStatus: null,
+    captureFn: async ({ wantAudio }) => { calls.push(wantAudio); return { ok: true, track: playing(), audio: wantAudio ? { path: 'C:/tmp/should-not-exist.wav', peak: 0.2, seconds: 10 } : null, text: '晴天 - 周杰伦' } },
+  }
+  const agent = testAgent([])
+  const tool = listenNowTool(state, { get: () => null }, {})
+  // openai is not in audioReadProviders; the id pattern would otherwise match.
+  const exec = testExec(agent, 'openai', 'gemini-4-neon')
+  const result = await tool.execute({ action: 'listen', mode: 'continuous', seconds: 10 }, exec)
+  assert.deepEqual(calls, [false], 'capture was asked for text only, never for audio')
+  assert.equal(result.mode, 'caption')
+  assert.equal(result.audio, null)
+  assert.match(result.text, /不支持音频输入/)
+  assert.match(result.text, /route_cannot_read_audio/)
+  assert.equal(result.continuous, null)
+  assert.equal(state.continuousSessions.has(agent), false)
+  assert.doesNotMatch(JSON.stringify(result), /should-not-exist/)
 })
 
 test('captureSnapshot skips the service when only text is wanted', async () => {
@@ -214,19 +439,6 @@ test('audio delivery keeps the path and adds the route note', async () => {
   assert.match(composed.text, /antigravity/)
 })
 
-test('listen_now keeps one tool and a two-field schema', async () => {
-  const settings = normalizeConfig({})
-  const state = { settings, service: null, python: null, lastStatus: null, listenOn: false }
-  const tool = listenNowTool(state, { get: () => null }, {})
-  assert.equal(tool.name, 'listen_now')
-  assert.deepEqual(tool.parameters.properties.action.enum, ['snapshot', 'start', 'stop', 'status'])
-  assert.equal(tool.parameters.properties.seconds.minimum, 5)
-  assert.equal(tool.parameters.properties.seconds.maximum, 30)
-  assert.deepEqual(tool.parameters.required, ['action'])
-  const stopped = await tool.execute({ action: 'stop' })
-  assert.equal(stopped.ok, true)
-})
-
 test('apply registers one tool, the hint seam and the continuous seam', () => {
   const registered = { tools: [], preStep: null, turnStopping: null }
   const inner = {
@@ -245,7 +457,7 @@ test('apply registers one tool, the hint seam and the continuous seam', () => {
   assert.equal(registered.tools.length, 1)
   assert.equal(registered.tools[0].name, 'listen_now')
   assert.equal(typeof registered.preStep, 'function')
-  assert.equal(typeof registered.turnStopping, 'function', 'continuous seam is registered even when the mode is off')
+  assert.equal(typeof registered.turnStopping, 'function', 'the session loop seam is always registered; it acts only for sessions armed through the tool')
   dispose()
 })
 
@@ -271,44 +483,6 @@ test('an injected hint rides before the current user message exactly once', asyn
   assert.equal(third.messages.length, 1, 'hint off injects nothing')
 })
 
-test('continuous mode steers one message at the stop boundary while music plays', async () => {
-  const settings = normalizeConfig({ continuous: true })
-  const state = { settings, steerStreak: 0, trackCache: { at: Date.now(), track: { active: true, title: '晴天', artist: '周杰伦' } } }
-  const steered = []
-  const agent = { steer: (message) => steered.push(message) }
-  let handler = null
-  const ctx = { on: (event, listener) => { if (event === 'agent/turn-stopping') handler = listener; return () => {} } }
-  attachContinuous(ctx, state)
-  assert.equal(typeof handler, 'function')
-  await handler({ agent, turn: 2, signal: { aborted: false } })
-  assert.equal(steered.length, 1)
-  assert.equal(steered[0].source.kind, 'plugin:listen-together:continuous')
-  assert.match(steered[0].content[0].text, /晴天 - 周杰伦/)
-  assert.equal(state.steerStreak, 1)
-  state.trackCache = { at: Date.now(), track: { active: false } }
-  await handler({ agent, turn: 2, signal: { aborted: false } })
-  assert.equal(steered.length, 1, 'no steer when nothing is playing')
-  assert.equal(state.steerStreak, 0, 'inactive playback resets the streak')
-})
-
-test('continuous mode stops steering at the configured cap and respects aborts', async () => {
-  const settings = normalizeConfig({ continuous: true, continuousMaxSteers: 2 })
-  const state = { settings, steerStreak: 0, trackCache: { at: Date.now(), track: { active: true, title: '晴天' } } }
-  const steered = []
-  const agent = { steer: (message) => steered.push(message) }
-  let handler = null
-  attachContinuous({ on: (event, listener) => { if (event === 'agent/turn-stopping') handler = listener; return () => {} } }, state)
-  await handler({ agent, turn: 1, signal: { aborted: false } })
-  await handler({ agent, turn: 1, signal: { aborted: false } })
-  await handler({ agent, turn: 1, signal: { aborted: false } })
-  assert.equal(steered.length, 2, 'cap holds at continuousMaxSteers')
-  await handler({ agent, turn: 1, signal: { aborted: true } })
-  assert.equal(steered.length, 2, 'aborted turn steers nothing')
-  const message = continuousMessage(state, { active: true, title: '晴天', artist: '周杰伦' })
-  assert.equal(message.role, 'user')
-  assert.match(message.content[0].text, /伴听续听第 2 次/)
-})
-
 test('attachAudio stores the slice through the attachment seam', async () => {
   const { mkdtempSync, writeFileSync } = await import('node:fs')
   const { tmpdir } = await import('node:os')
@@ -316,7 +490,7 @@ test('attachAudio stores the slice through the attachment seam', async () => {
   const file = join(mkdtempSync(join(tmpdir(), 'lt-attach-')), 'slice.wav')
   writeFileSync(file, Buffer.from([1, 2, 3, 4]))
   const settings = normalizeConfig({ attachAudio: true })
-  const delivery = planDelivery({ modelId: 'gemini-4-neon', patterns: settings.audioModelPatterns, provider: 'openai' })
+  const delivery = planDelivery({ modelId: 'gemini-4-neon', patterns: settings.audioModelPatterns, provider: 'antigravity' })
   const inner = { get: () => ({ saveFile: async ({ data, name }) => ({ attachmentId: `sha256:${data.length}`, name, bytes: data.length }) }) }
   const composed = await composeSnapshot({ ok: true, track: null, audio: { path: file, peak: 0.3, seconds: 20 }, text: '已切出。' }, delivery, { settings }, inner)
   assert.equal(composed.audio.attachment.attachmentId, 'sha256:4')

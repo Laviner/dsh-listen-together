@@ -1,0 +1,73 @@
+{
+  "scenario": "am",
+  "at": "2026-12-14T19:34:15.189Z",
+  "seconds": 5,
+  "before": {
+    "active": true,
+    "source": "smtc",
+    "app": "App",
+    "app_id": "AppleInc.AppleMusicWin_nzyj5cx40ttqa!App",
+    "title": "孽缘",
+    "artist": "邱比 — 大放",
+    "album": "",
+    "status": "playing",
+    "position_sec": 188,
+    "duration_sec": 295,
+    "confidence": "high"
+  },
+  "negative": {
+    "ok": true,
+    "mode": "caption",
+    "delivery": {
+      "mode": "caption",
+      "transport": "none",
+      "provider": "openai",
+      "model": "gemini-4-neon",
+      "reason": "route_cannot_read_audio"
+    },
+    "track": {
+      "title": "孽缘",
+      "artist": "邱比 — 大放"
+    },
+    "audio": null,
+    "service_started": false,
+    "text": "孽缘 - 邱比 — 大放（进度 3:08/4:55）\n当前路由 openai/gemini-4-neon 不支持音频输入（route_cannot_read_audio），只回曲目信息，不给音频字节。"
+  },
+  "positive": {
+    "ok": true,
+    "mode": "audio",
+    "listen_mode": "once",
+    "delivery": {
+      "mode": "audio",
+      "transport": "path",
+      "provider": "antigravity",
+      "model": "gemini-4-neon",
+      "reason": "pattern_match"
+    },
+    "track": {
+      "title": "孽缘",
+      "artist": "邱比 — 大放",
+      "app": "App",
+      "source": "smtc",
+      "status": "playing"
+    },
+    "audio": {
+      "path": "C:\\Users\\vSKR\\AppData\\Local\\Temp\\dsh-win-bash-262024-90f44245\\dsh-listen-together\\clip-20261215-033417-558404.wav",
+      "bytes": 960000,
+      "peak": 0.3754,
+      "seconds": 5
+    },
+    "text": "孽缘 - 邱比 — 大放（进度 3:09/4:55）\n已切出最近 5 秒：C:\\Users\\vSKR\\AppData\\Local\\Temp\\dsh-win-bash-262024-90f44245\\dsh-listen-together\\clip-20261215-033417-558404.wav（peak 0.3754）\n音频路径交给 antigravity/gemini-4-neon 的读取通道使用。"
+  },
+  "wav": {
+    "riff": "RIFF",
+    "wave": "WAVE",
+    "bytes": 960044,
+    "channels": 2,
+    "sampleRate": 48000,
+    "bits": 16,
+    "dataBytes": 960000,
+    "seconds": 5,
+    "peak": 0.3754
+  }
+}

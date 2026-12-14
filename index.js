@@ -29,8 +29,7 @@ const DEFAULTS = {
   audioModelPatterns: ['^gemini-', 'astra', 'audio', '^kimi-', '^k[0-9]'],
   injectHintOnListen: true,
   attachAudio: false,
-  continuous: false,
-  continuousMaxSteers: 12,
+  audioReadProviders: ['antigravity'],
 }
 
 export function apply(ctx, config = {}) {
@@ -55,6 +54,7 @@ export function apply(ctx, config = {}) {
   return () => {
     state.hintSink?.dispose?.()
     state.continuousSink?.dispose?.()
+    disarmAllSessions(state)
     void stopCaptureService(state)
   }
 }
@@ -85,8 +85,6 @@ export function normalizeConfig(config = {}) {
     fallbackMic: Boolean(merged.fallbackMic),
     injectHintOnListen: Boolean(merged.injectHintOnListen),
     attachAudio: Boolean(merged.attachAudio),
-    continuous: Boolean(merged.continuous),
-    continuousMaxSteers: integerInRange(merged.continuousMaxSteers, 1, 50, 'continuousMaxSteers'),
   }
   if (settings.minSeconds > settings.maxSeconds) {
     throw new Error('listen-together: minSeconds must not exceed maxSeconds')
@@ -97,6 +95,15 @@ export function normalizeConfig(config = {}) {
   if (!Array.isArray(merged.audioModelPatterns) || merged.audioModelPatterns.length === 0) {
     throw new Error('listen-together: audioModelPatterns must be a non-empty array')
   }
+  if (!Array.isArray(merged.audioReadProviders)) {
+    throw new Error('listen-together: audioReadProviders must be an array of provider ids')
+  }
+  settings.audioReadProviders = merged.audioReadProviders.map((provider) => {
+    if (typeof provider !== 'string' || provider.trim() === '') {
+      throw new Error('listen-together: every audioReadProviders entry must be a non-empty provider id')
+    }
+    return provider.trim()
+  })
   settings.audioModelPatterns = merged.audioModelPatterns.map((pattern) => {
     if (typeof pattern !== 'string' || pattern.length === 0) {
       throw new Error('listen-together: every audioModelPattern must be a non-empty string')
@@ -287,28 +294,32 @@ export function matchesAudioModel(modelId, patterns) {
 }
 
 /**
- * Decide what a snapshot hands back for this route. Only a route that declares
- * audio input, or whose id matches the user's patterns, gets the clip; every
- * other route gets a track caption and an explicit reason, never base64.
+ * Decide what a listen hands back for this route. The route must both accept
+ * audio input (catalog declaration first, id patterns only when the catalog is
+ * silent) and be able to read a binary audio file; a route that can do neither
+ * gets the track caption and never receives a WAV path.
  *
- * @param {{modelId?: string, patterns?: RegExp[], provider?: string, modalities?: string[]}} input - route facts.
+ * @param {{modelId?: string, patterns?: RegExp[], provider?: string, modalities?: string[], canReadAudio?: boolean}} input - route facts.
  * @returns {{mode: 'audio' | 'caption', transport: string, provider: string, model: string, reason: string}} delivery plan.
  */
-export function planDelivery({ modelId = '', patterns = [], provider = '', modalities = undefined } = {}) {
+export function planDelivery({ modelId = '', patterns = [], provider = '', modalities = undefined, canReadAudio = undefined } = {}) {
   const declared = Array.isArray(modalities) ? modalities : undefined
-  // A catalog answer is authoritative even when it says no audio; the id
-  // patterns only fill the gap for routes the catalog does not know.
-  const audioCapable = declared === undefined ? matchesAudioModel(modelId, patterns) : declared.includes('audio')
-  const reason = declared === undefined
-    ? (audioCapable ? 'pattern_match' : 'unrecognized_model')
-    : (audioCapable ? 'model_catalog_audio' : 'model_catalog_no_audio')
-  return {
-    mode: audioCapable ? 'audio' : 'caption',
-    transport: audioCapable ? (provider === 'antigravity' ? 'path' : 'path+attachment') : 'none',
-    provider,
-    model: modelId,
-    reason,
+  const modelAudio = declared === undefined ? matchesAudioModel(modelId, patterns) : declared.includes('audio')
+  const readable = canReadAudio === undefined ? provider === 'antigravity' : Boolean(canReadAudio)
+  if (modelAudio && readable) {
+    return {
+      mode: 'audio',
+      transport: 'path',
+      provider,
+      model: modelId,
+      reason: declared === undefined ? 'pattern_match' : 'model_catalog_audio',
+    }
   }
+  let reason
+  if (modelAudio && !readable) reason = 'route_cannot_read_audio'
+  else if (declared === undefined) reason = 'unrecognized_model'
+  else reason = 'model_catalog_no_audio'
+  return { mode: 'caption', transport: 'none', provider, model: modelId, reason }
 }
 
 // ---------------------------------------------------------------------------
@@ -424,7 +435,7 @@ const delay = (ms) => new Promise((resolve) => setTimeout(resolve, ms))
  */
 export async function captureSnapshot(state, seconds, hooks = {}, options = {}) {
   const wantAudio = options.wantAudio ?? true
-  const read = hooks.readTrackFn ?? readTrack
+  const read = hooks.readTrackFn ?? (state.readTrackFn ? () => state.readTrackFn(state.settings) : readTrack)
   const track = await read(state.settings)
   const line = formatTrackLine(track)
   if (!wantAudio) {
@@ -493,22 +504,41 @@ export async function captureSnapshot(state, seconds, hooks = {}, options = {}) 
 // ---------------------------------------------------------------------------
 
 export function listenNowTool(state, ctx, inner) {
+  const settings = state.settings
   return {
     name: 'listen_now',
-    description: 'Read what the user is listening to on this Windows machine, or capture the last few seconds of system audio as a WAV path. Audio is only handed out when the calling route declares audio input; other routes get the track caption.',
+    description:
+      'Listen along on this Windows machine: read the playing track and capture the last N seconds of system audio as a WAV path. Audio is only handed out when the calling route both accepts audio input (catalog declaration or configured id pattern) and has a binary audio reader; other routes get the track caption and no capture starts. In once mode (default) one slice is returned. In continuous mode a session-level loop is armed: at each turn boundary it waits interval_s (waking early on a track change) and steers one fresh listening step, until stop, a user message, playback pause or max_rounds.',
     parameters: {
       type: 'object',
       properties: {
         action: {
           type: 'string',
-          enum: ['snapshot', 'start', 'stop', 'status'],
-          description: 'snapshot: current track, else the last N seconds; start: ensure the capture service; stop: stop it; status: service and track facts.',
+          enum: ['listen', 'stop', 'status'],
+          description: 'listen: read the track and (when allowed) capture a slice, optionally arming continuous listen; stop: disarm this session loop and stop capture; status: report loop, service and track facts.',
+        },
+        mode: {
+          type: 'string',
+          enum: ['once', 'continuous'],
+          description: 'once (default) returns one slice; continuous arms the session-level turn-stopping loop.',
         },
         seconds: {
           type: 'integer',
-          minimum: state.settings.minSeconds,
-          maximum: state.settings.maxSeconds,
-          description: `Clip length for snapshot, ${state.settings.minSeconds}..${state.settings.maxSeconds}, default ${state.settings.defaultSeconds}.`,
+          minimum: settings.minSeconds,
+          maximum: settings.maxSeconds,
+          description: `Clip length for listen, ${settings.minSeconds}..${settings.maxSeconds}, default ${settings.defaultSeconds}.`,
+        },
+        interval_s: {
+          type: 'integer',
+          minimum: 15,
+          maximum: 60,
+          description: 'Seconds between continuous steers; a track change wakes earlier. Default 25.',
+        },
+        max_rounds: {
+          type: 'integer',
+          minimum: 1,
+          maximum: 50,
+          description: 'Maximum number of continuous steers for this session. Default 8.',
         },
       },
       required: ['action'],
@@ -519,29 +549,79 @@ export function listenNowTool(state, ctx, inner) {
       render: (_args, value) => renderResult(value),
     },
     async execute(args, exec) {
-      const action = String(args?.action ?? 'snapshot')
-      const seconds = clampSeconds(state.settings, args?.seconds)
-      if (action === 'start' || action === 'stop' || action === 'status') {
-        if (action === 'stop') {
-          await stopCaptureService(state)
-          return { ok: true, action: 'stop', text: '采集服务已停止。' }
+      const action = String(args?.action ?? 'listen')
+      const agent = exec?.agent ?? null
+      if (action === 'stop') {
+        const session = disarmSession(state, agent)
+        await stopCaptureService(state)
+        return {
+          ok: true,
+          action: 'stop',
+          disarmed: Boolean(session),
+          text: session ? '伴听续听已停止，采集服务已停止。' : '采集服务已停止。',
         }
-        if (action === 'start') {
-          const started = await startCaptureService(state)
-          if (!started.ok) return { ok: false, action: 'start', error: started.error, text: '采集服务起不来：找不到能用的 Python。' }
-          const status = started.status ?? {}
-          return { ok: true, action: 'start', port: started.port, source: status.source ?? 'unknown', text: `采集服务已在 127.0.0.1:${started.port} 运行（${status.source ?? 'unknown'}）。` }
-        }
-        const track = await readTrack(state.settings)
-        return { ok: true, action: 'status', track: track ?? null, text: track?.active ? `正在播放：${formatTrackLine(track)}` : '没有活动的播放会话。' }
       }
+      if (action === 'status') {
+        const track = await trackFor(state)
+        const session = agent ? state.continuousSessions.get(agent) : null
+        const current = session ? publicSession(session) : null
+        return {
+          ok: true,
+          action: 'status',
+          track: track ?? null,
+          continuous: current,
+          service_running: Boolean(state.service),
+          text: `${track?.active ? `正在播放：${formatTrackLine(track)}` : '没有活动的播放会话。'}${current ? `；伴听循环已接第 ${current.rounds}/${current.max_rounds} 轮。` : '；没有伴听循环。'}`,
+        }
+      }
+      if (action !== 'listen') {
+        return { ok: false, error: 'unknown_action', text: 'action 只能是 listen、stop 或 status。' }
+      }
+      const mode = args?.mode === 'continuous' ? 'continuous' : 'once'
+      const seconds = clampSeconds(settings, args?.seconds)
       const route = readRoute(ctx, exec)
       const modalities = await resolveInputModalities(ctx, route)
-      const delivery = planDelivery({ modelId: route.model, patterns: state.settings.audioModelPatterns, provider: route.provider, modalities })
-      const result = await captureSnapshot(state, seconds, {}, { wantAudio: delivery.mode === 'audio' })
-      return composeSnapshot(result, delivery, state, inner)
+      const delivery = planDelivery({
+        modelId: route.model,
+        patterns: settings.audioModelPatterns,
+        provider: route.provider,
+        modalities,
+        canReadAudio: settings.audioReadProviders.includes(route.provider),
+      })
+      if (mode === 'once') {
+        // A once call is an explicit "just one slice": it ends any loop this
+        // session had armed earlier instead of letting a stale loop steer later.
+        disarmSession(state, agent)
+      }
+      const hooks = state.readTrackFn ? { readTrackFn: state.readTrackFn } : {}
+      const result = state.captureFn
+        ? await state.captureFn({ seconds, hooks, wantAudio: delivery.mode === 'audio' })
+        : await captureSnapshot(state, seconds, hooks, { wantAudio: delivery.mode === 'audio' })
+      const payload = await composeSnapshot(result, delivery, state, inner)
+      if (mode !== 'continuous') return { ...payload, listen_mode: 'once' }
+      if (delivery.mode !== 'audio') {
+        return { ...payload, listen_mode: 'continuous', continuous: null, text: `${payload.text}\n这条路由听不了音频，不启动伴听循环。` }
+      }
+      if (payload.ok !== true) {
+        return { ...payload, listen_mode: 'continuous', continuous: null, text: `${payload.text}\n这一轮没拿到音频，不启动伴听循环。` }
+      }
+      const intervalS = clampInteger(args?.interval_s, 25, 15, 60)
+      const maxRounds = clampInteger(args?.max_rounds, 8, 1, 50)
+      const session = armContinuousSession(state, { agent, intervalMs: intervalS * 1000, maxRounds, seconds })
+      return {
+        ...payload,
+        listen_mode: 'continuous',
+        continuous: publicSession(session),
+        text: `${payload.text}\n伴听循环已启动：每 ${intervalS} 秒或切歌时续听，最多 ${maxRounds} 轮；用户插话、暂停或 stop 即停。`,
+      }
     },
   }
+}
+
+function clampInteger(value, fallback, min, max) {
+  const number = Number(value)
+  if (!Number.isInteger(number)) return fallback
+  return Math.min(max, Math.max(min, number))
 }
 
 function clampSeconds(settings, value) {
@@ -672,6 +752,11 @@ export function attachTurnHint(ctx, state) {
   const beforeStep = async (payload, next) => {
     const decision = await next()
     if (!decision || decision.kind === 'reject' || payload?.signal?.aborted) return decision
+    if (Array.isArray(decision.messages) && decision.messages.some((message) => message?.source?.kind === 'user')) {
+      // A fresh user message ends the continuous loop for this session.
+      const agent = payload?.agent
+      if (agent) state.continuousSessions?.get(agent)?.disarm?.()
+    }
     if (!state.settings.injectHintOnListen) return decision
     try {
       const line = hintLine(await cachedTrack(state))
@@ -697,10 +782,110 @@ export function attachTurnHint(ctx, state) {
   }
 }
 
+// ---------------------------------------------------------------------------
+// Session-level continuous listen
+// ---------------------------------------------------------------------------
+
+const DEFAULT_POLL_MS = 1500
+
 /**
- * Continuous listen seam: at the turn stop boundary, when music is still
- * playing, steer one fresh message so the model keeps following along. The
- * streak cap keeps a long playlist from holding a turn open forever.
+ * Arm (or re-arm) the continuous loop of one session. The loop listens on
+ * `agent/turn-stopping`; arming is keyed by the live agent object so two
+ * sessions never share rounds or cancellation.
+ *
+ * @param {object} state - plugin state (owns continuousSessions).
+ * @param {{agent: object, intervalMs: number, maxRounds: number, seconds: number, pollMs?: number, readTrackFn?: Function}} options
+ * @returns {object} armed session record.
+ */
+export function armContinuousSession(state, { agent, intervalMs, maxRounds, seconds, pollMs = DEFAULT_POLL_MS, readTrackFn = null }) {
+  if (!agent) throw new Error('listen-together: continuous listen needs an agent')
+  const previous = state.continuousSessions.get(agent)
+  if (previous) previous.disarm()
+  const session = {
+    agent,
+    armed: true,
+    rounds: 0,
+    maxRounds,
+    seconds,
+    intervalMs,
+    pollMs,
+    readTrackFn: readTrackFn ?? (state.readTrackFn ? () => state.readTrackFn(state.settings) : () => readTrack(state.settings)),
+    cancelWaiters: new Set(),
+    disarm() {
+      if (!this.armed) return
+      this.armed = false
+      if (state.continuousSessions.get(agent) === this) state.continuousSessions.delete(agent)
+      for (const wake of this.cancelWaiters) wake()
+      this.cancelWaiters.clear()
+    },
+  }
+  state.continuousSessions.set(agent, session)
+  return session
+}
+
+export function disarmSession(state, agent) {
+  if (!agent) return null
+  const session = state.continuousSessions.get(agent)
+  if (!session) return null
+  session.disarm()
+  return session
+}
+
+export function disarmAllSessions(state) {
+  for (const session of [...state.continuousSessions.values()]) session.disarm()
+}
+
+function publicSession(session) {
+  return {
+    armed: session.armed,
+    rounds: session.rounds,
+    max_rounds: session.maxRounds,
+    interval_s: Math.round(session.intervalMs / 1000),
+    seconds: session.seconds,
+  }
+}
+
+async function trackFor(state) {
+  return state.readTrackFn ? state.readTrackFn(state.settings) : readTrack(state.settings)
+}
+
+function trackKey(track) {
+  return `${track?.title ?? ''}\u0000${track?.artist ?? ''}`
+}
+
+function hasUserPending(agent) {
+  try {
+    const inbox = agent?.inbox
+    if (!inbox) return false
+    for (const list of [inbox.nextTurn, inbox.nextStep]) {
+      if (Array.isArray(list) && list.some((message) => message?.source?.kind === 'user')) return true
+    }
+    return false
+  } catch {
+    return false
+  }
+}
+
+function waitInterruptible(session, ms) {
+  return new Promise((resolve) => {
+    const timer = setTimeout(() => {
+      session.cancelWaiters.delete(wake)
+      resolve()
+    }, ms)
+    const wake = () => {
+      clearTimeout(timer)
+      resolve()
+    }
+    session.cancelWaiters.add(wake)
+  })
+}
+
+/**
+ * Continuous listen seam. At the turn stop boundary of a session with an armed
+ * loop: if music is playing, no user message is pending and the round cap is
+ * not reached, wait interval_s (a track change wakes early) and steer one fresh
+ * listening step. Pause, user interjection, stop, abort or cap disarm without
+ * steering. Cancellation during the wait is honoured before any steer.
  *
  * @param {object} ctx - root plugin context.
  * @param {object} state - plugin state.
@@ -709,25 +894,77 @@ export function attachTurnHint(ctx, state) {
 export function attachContinuous(ctx, state) {
   if (typeof ctx.on !== 'function') return null
   const onTurnStopping = async (payload) => {
-    if (!state.settings.continuous) {
-      state.steerStreak = 0
+    const agent = payload?.agent
+    const session = agent ? state.continuousSessions.get(agent) : null
+    if (!session || !session.armed) return
+    if (payload?.signal?.aborted) { session.disarm(); return }
+    if (session.rounds >= session.maxRounds) {
+      session.disarm()
       return
     }
-    if (payload?.signal?.aborted) return
-    const agent = payload?.agent
-    if (!agent || typeof agent.steer !== 'function') return
-    if (state.steerStreak >= state.settings.continuousMaxSteers) return
-    try {
-      const track = await cachedTrack(state)
-      if (!track || track.active !== true) {
-        state.steerStreak = 0
+    if (hasUserPending(agent)) {
+      session.disarm()
+      return
+    }
+    const initial = await session.readTrackFn()
+    if (!session.armed) return
+    if (payload?.signal?.aborted) { session.disarm(); return }
+    if (!initial || initial.active !== true) {
+      session.disarm()
+      return
+    }
+    let lastKey = trackKey(initial)
+    const deadline = Date.now() + session.intervalMs
+    while (session.armed) {
+      if (payload?.signal?.aborted) { session.disarm(); return }
+      if (hasUserPending(agent)) {
+        session.disarm()
         return
       }
-      state.steerStreak += 1
-      agent.steer(continuousMessage(state, track))
-    } catch {
-      // A failed nudge must never block the turn boundary.
+      const remaining = deadline - Date.now()
+      if (remaining <= 0) break
+      await waitInterruptible(session, Math.min(session.pollMs, remaining))
+      if (!session.armed) return
+      if (payload?.signal?.aborted) { session.disarm(); return }
+      if (hasUserPending(agent)) {
+        session.disarm()
+        return
+      }
+      if (Date.now() < deadline) {
+        const track = await session.readTrackFn()
+        if (!session.armed) return
+        if (payload?.signal?.aborted) { session.disarm(); return }
+        if (!track || track.active !== true) {
+          session.disarm()
+          return
+        }
+        const key = trackKey(track)
+        if (key !== lastKey) {
+          lastKey = key
+          break
+        }
+      }
     }
+    if (!session.armed) return
+    if (payload?.signal?.aborted) { session.disarm(); return }
+    if (hasUserPending(agent)) {
+      session.disarm()
+      return
+    }
+    const finalTrack = await session.readTrackFn()
+    if (!session.armed) return
+    if (payload?.signal?.aborted) { session.disarm(); return }
+    if (!finalTrack || finalTrack.active !== true) {
+      session.disarm()
+      return
+    }
+    if (session.rounds >= session.maxRounds) {
+      session.disarm()
+      return
+    }
+    session.rounds += 1
+    agent.steer(continuousMessage(session, finalTrack))
+    if (session.rounds >= session.maxRounds) session.disarm()
   }
   try {
     const dispose = ctx.on('agent/turn-stopping', onTurnStopping)
@@ -737,13 +974,16 @@ export function attachContinuous(ctx, state) {
   }
 }
 
-export function continuousMessage(state, track) {
+export function continuousMessage(session, track) {
   const line = hintLine(track)
   return {
     id: randomUUID(),
     role: 'user',
     source: { kind: 'plugin:listen-together:continuous', form: 'snapshot', sections: [{ name: HINT_SECTION, text: line }] },
-    content: [{ type: 'text', text: `（伴听续听第 ${state.steerStreak} 次）${line}` }],
+    content: [{
+      type: 'text',
+      text: `（伴听续听第 ${session.rounds}/${session.maxRounds} 轮）${line}。请调 listen_now 拉最近 ${session.seconds} 秒的音频，只讲新出现的增量，不要重复上一轮说过的话。`,
+    }],
   }
 }
 
@@ -786,7 +1026,8 @@ function createState(settings) {
     hintSink: null,
     continuousSink: null,
     disposeTool: null,
-    steerStreak: 0,
+    continuousSessions: new Map(),
+    readTrackFn: null,
     lastHint: '',
     trackCache: null,
   }

@@ -35,41 +35,49 @@ DSH： listen_now → 曲目 + 20 秒 WAV → 直接说出歌名、歌手，以�
 | `pythonPath` | `''` | 指定解释器；空则依次探 `python`、`py -3`、`C:/Python315/python.exe` |
 | `port` | `38651` | 采集服务端口，只绑 127.0.0.1 |
 | `bufferSeconds` | `30` | 环形缓冲长度 |
-| `defaultSeconds` / `minSeconds` / `maxSeconds` | `20` / `5` / `30` | `snapshot` 切片长度 |
-| `audioModelPatterns` | `['^gemini-', 'astra', 'audio', '^kimi-', '^k[0-9]']` | 模型 id 命中就走音频 |
+| `defaultSeconds` / `minSeconds` / `maxSeconds` | `20` / `5` / `30` | `listen` 切片长度 |
+| `audioModelPatterns` | `['^gemini-', 'astra', 'audio', '^kimi-', '^k[0-9]']` | 模型 id 命中且路由可读音频时的正则 |
+| `audioReadProviders` | `['antigravity']` | 具备二进制音频读取能力的路由白名单；不在名单内一律只回曲目字幕，不采集 |
 | `attachAudio` | `false` | 命中路由时把 WAV 也写进 `ctx.attachments` |
 | `injectHintOnListen` | `true` | 每轮注入一行曲目（60 秒缓存，同一行不重复） |
-| `continuous` | `false` | 音乐还在放时在 turn-stopping 处 steer 续听，直到曲目停止或达到上限 |
-| `continuousMaxSteers` | `12` | 连续续听的最大次数，防止长播放列表把一轮对话拖住 |
 | `fallbackMic` | `false` | 回环打不开时退麦克风，并标 `source=mic_fallback` |
 | `requestTimeoutMs` | `4000` | `/snapshot` 等本机请求超时 |
 
+续听没有全局开关：`continuous` 由会话通过工具参数启动，按会话隔离。
+
 ## 工具
 
-`listen_now` 只有一个参数组合：
+`listen_now` 沿用 rev 11 的公开签名：
 
 | 参数 | 取值 | 默认 |
 | --- | --- | --- |
-| `action` | `snapshot` / `start` / `stop` / `status` | `snapshot` |
+| `action` | `listen` / `stop` / `status` | 必填 |
+| `mode` | `once` / `continuous` | `once` |
 | `seconds` | 5–30 | 20 |
+| `interval_s` | 15–60（仅 `continuous`） | 25 |
+| `max_rounds` | 1–50（仅 `continuous`） | 8 |
 
-- `snapshot`：能识别曲目就返回曲目和进度；路由支持音频时再切最近 N 秒 WAV，返回 `audio.path`、体积、时长和电平。拿不到音频时仍把已知曲目带回来，错误码和原因写在文本里。
-- `start` / `stop`：启停后台采集进程（`snapshot` 需要音频时会自动启动）。
-- `status`：服务是否在跑、缓冲里有多少秒、最近一秒的电平。
+- `action=listen`：能识别曲目就返回曲目和进度；路由同时通过“模型接受音频输入”和“可读二进制音频文件”两道门时，切最近 N 秒 WAV 返回 `audio.path`、体积、时长和电平；否则只回曲目文字并说明原因，采集服务不会启动。
+- `action=listen` + `mode=continuous`：在 `once` 的行为之后再为**当前会话**装上一个续听循环——只有这一轮的模型路由真的能听音频、且这次拿到了有效音频才会装上；路由不够格时附带 `continuous: null` 不装。
+- `action=stop`：拆除当前会话的续听循环（等待中立刻放行）并停掉采集服务。
+- `action=status`：返回当前 track、本会话续听状态（`armed` / `rounds` / `max_rounds` / `interval_s` / `seconds`）和服务是否在跑。
 
 `injectHintOnListen` 开启时，每轮对话前注入一行 `现在在放：歌名 - 歌手`（曲目缓存 60 秒，不重复注入同一行）。注入走 `agent/pre-step` 的用户消息，不动 system prompt。
 
-`continuous` 开启后，模型准备收尾时（`agent/turn-stopping`）如果歌还在放，就用 `agent.steer(...)` 递一条续听消息，机器接着跑下一步；曲目停了或达到 `continuousMaxSteers` 就自然收尾。默认关闭，避免无人值守的长循环。
+续听状态机是**会话级**的：每个 agent 对象各自记 `armed / rounds / maxRounds / intervalMs`，不存在跨会话共享的全局计数。`agent/turn-stopping` 到来时若本会话有已启动的循环：
+
+1. 没启动、已到 `max_rounds`、正在播放的会话不存在、或 inbox 里已有用户待处理消息 → 不 steer。
+2. 否则等 `interval_s`：每 1.5 秒重读一次曲目（不进 60 秒提示缓存），检测到歌名或歌手变了就提前唤醒。
+3. 等到点后再确认一次仍在播放、期间没有用户消息、循环未被 `stop` / abort 取消、轮数未到上限，才 `agent.steer(...)` 一条续听消息（提示模型重新调 `listen_now` 拉下一段、只讲增量），`rounds += 1`；达到 `max_rounds` 后自动停。
+4. 等待中收到 `stop`、abort、暂停或用户消息 → 立刻拆掉循环并放行，绝不再 steer。模型开始新一轮 step 时若新消息来自用户（`agent/pre-step` 的 user 消息），同样拆掉该会话的循环；`mode=once` 的调用也会结束本会话先前装上的循环。
 
 ## 音频怎么送到模型
 
 先说清约束：DSH 0.2.2 的模型模态表只有 `text` 和 `image`，没有 `audio`；`ctx.attachments` 存的 WAV 进到上下文也只是可以用文件工具读的路径，不会变成音频输入。能不能真正“听”，取决于宿主路由（provider）和它后面的读取通道。插件不假装能，按下面的顺序判定：
 
-- 先问模型目录：`ctx.llm.resolveModelInfo(provider, model)` 声明的 `inputModalities` 就是权威答案——带 `audio` 走音频，明确不带就只回字幕，正则不能覆盖它。
-- 目录没有答案时再看用户正则：默认覆盖 `^gemini-`、`astra`、`audio`、`^kimi-`、`^k[0-9]`，新模型 id 命中即可，不用改代码。`audioModelPatterns` 可配。
-- 路由 `antigravity`（dsh-agy-link）：返回 `%TEMP%` 绝对路径，交给它内置的读取工具。
-- 其他命中正则的路由：返回路径，`attachAudio: true` 时同时写入 `ctx.attachments` 生成 durable 文件引用（默认关，开了会多一次磁盘读）。
-- 没命中、或模型目录明确声明不支持：只返回曲目和进度，不给 base64，理由写在返回文本里。
+- 两道门都要过：① 模型接受音频输入——先问模型目录 `ctx.llm.resolveModelInfo(provider, model)` 的 `inputModalities`，带 `audio` 才算，目录明确不带就只回字幕，正则不能覆盖它；目录没有答案时才看用户正则（`audioModelPatterns`）。② 路由本身能读二进制音频文件——`provider` 在 `audioReadProviders` 里（默认只有 `antigravity`，即 dsh-agy-link 内置的 `read_file`）。
+- 两道门都过：返回 `%TEMP%` 绝对路径 `audio.path`，交给路由的读取工具。
+- 任何一道没过：只返回曲目和进度（`mode: caption`），`audio: null`，`delivery.reason` 写明是模型不支持（`model_catalog_no_audio` / `unrecognized_model`）还是路由读不了（`route_cannot_read_audio`），且不启动采集服务。不再给非 antigravity 路由返回路径或附件。
 
 ## 明确的边界
 
