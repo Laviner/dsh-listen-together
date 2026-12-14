@@ -84,9 +84,9 @@ test('audio model matching never hardcodes a model list', () => {
     assert.ok(!matchesAudioModel(id, settings.audioModelPatterns), id)
   }
   const audio = planDelivery({ modelId: 'gemini-4-hydrogen', patterns: settings.audioModelPatterns, provider: 'antigravity' })
-  assert.equal(audio.mode, 'audio')
-  assert.equal(audio.transport, 'path')
-  assert.equal(audio.reason, 'pattern_match')
+  assert.equal(audio.mode, 'path')
+  assert.equal(audio.transport, 'reader')
+  assert.equal(audio.reason, 'route_reader')
   const relay = planDelivery({ modelId: 'gpt-6.3-astra', patterns: settings.audioModelPatterns, provider: 'openai' })
   assert.equal(relay.mode, 'caption')
   assert.equal(relay.transport, 'none')
@@ -98,7 +98,7 @@ test('audio model matching never hardcodes a model list', () => {
   assert.equal(catalogReadable.mode, 'audio')
   assert.equal(catalogReadable.reason, 'model_catalog_audio')
   const configured = planDelivery({ modelId: 'gemini-4-neon', patterns: settings.audioModelPatterns, provider: 'custom', canReadAudio: true })
-  assert.equal(configured.mode, 'audio')
+  assert.equal(configured.mode, 'path')
   const refused = planDelivery({ modelId: 'deepseek-v4.1-flash', patterns: settings.audioModelPatterns, provider: 'openai', modalities: ['text', 'image'] })
   assert.equal(refused.mode, 'caption')
   assert.equal(refused.reason, 'model_catalog_no_audio')
@@ -123,14 +123,14 @@ test('playing track becomes exactly one stable hint line', () => {
   assert.equal(hintLine(null), '')
 })
 
-test('catalog modalities outrank id patterns when both answer', () => {
+test('the reader route outranks a catalog that has no audio', () => {
   const settings = normalizeConfig({})
   const byCatalog = planDelivery({ modelId: 'gemini-4-neon', patterns: settings.audioModelPatterns, provider: 'antigravity', modalities: ['text'] })
-  assert.equal(byCatalog.mode, 'caption')
-  assert.equal(byCatalog.reason, 'model_catalog_no_audio')
+  assert.equal(byCatalog.mode, 'path')
+  assert.equal(byCatalog.reason, 'route_reader')
   const byPattern = planDelivery({ modelId: 'mystery-audio-model', patterns: settings.audioModelPatterns, provider: 'antigravity' })
-  assert.equal(byPattern.mode, 'audio')
-  assert.equal(byPattern.reason, 'pattern_match')
+  assert.equal(byPattern.mode, 'path')
+  assert.equal(byPattern.reason, 'route_reader')
   const unreadable = planDelivery({ modelId: 'gemini-4-neon', patterns: settings.audioModelPatterns, provider: 'openai', modalities: ['audio', 'text'] })
   assert.equal(unreadable.mode, 'caption')
   assert.equal(unreadable.reason, 'route_cannot_read_audio')
@@ -340,7 +340,7 @@ test('a once call ends a loop this session had armed earlier', async () => {
   const tool = listenNowTool(state, { get: () => null }, {})
   const exec = testExec(agent)
   const first = await tool.execute({ action: 'listen', mode: 'once', seconds: 5 }, exec)
-  assert.equal(first.mode, 'audio')
+  assert.equal(first.mode, 'path')
   const session = armContinuousSession(state, { agent, intervalMs: 1000, maxRounds: 3, seconds: 10 })
   assert.equal(session.armed, true)
   const second = await tool.execute({ action: 'listen', mode: 'once', seconds: 5 }, exec)
@@ -424,7 +424,7 @@ test('public tool + turn-stopping: two full listen rounds, tool fetches keep the
   assert.match(hint, /mode: continuous/)
   const fetch1 = await tool.execute({ action: 'listen', mode: 'continuous', seconds: hintSeconds }, exec)
   assert.equal(fetch1.ok, true)
-  assert.equal(fetch1.mode, 'audio')
+  assert.equal(fetch1.mode, 'path')
   assert.equal(fetch1.audio.path, 'C:/tmp/slice-2.wav')
   assert.equal(state.continuousSessions.get(agent), session, 'the fetch keeps the same session object')
   assert.equal(session.armed, true)
@@ -530,14 +530,14 @@ test('caption delivery hides the audio path and names the route reason', async (
   assert.match(composed.text, /不支持音频输入/)
 })
 
-test('audio delivery keeps the path and adds the route note', async () => {
+test('reader delivery keeps the path and tells the model to open it', async () => {
   const settings = normalizeConfig({})
   const track = { active: true, source: 'smtc', title: '晴天', artist: '周杰伦' }
   const delivery = planDelivery({ modelId: 'gemini-4-neon', patterns: settings.audioModelPatterns, provider: 'antigravity' })
   const composed = await composeSnapshot({ ok: true, track, audio: { path: 'C:/tmp/slice.wav', peak: 0.2, seconds: 20 }, text: '已切出最近 20 秒。' }, delivery, { settings }, {})
-  assert.equal(composed.mode, 'audio')
+  assert.equal(composed.mode, 'path')
   assert.equal(composed.audio.path, 'C:/tmp/slice.wav')
-  assert.match(composed.text, /音频路径交给/)
+  assert.match(composed.text, /read_file/)
   assert.match(composed.text, /antigravity/)
 })
 

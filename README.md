@@ -36,8 +36,8 @@ DSH： listen_now → 曲目 + 20 秒 WAV → 直接说出歌名、歌手，以�
 | `port` | `38651` | 采集服务端口，只绑 127.0.0.1 |
 | `bufferSeconds` | `30` | 环形缓冲长度 |
 | `defaultSeconds` / `minSeconds` / `maxSeconds` | `20` / `5` / `30` | `listen` 切片长度 |
-| `audioModelPatterns` | `['^gemini-', 'astra', 'audio', '^kimi-', '^k[0-9]']` | 模型 id 命中且路由可读音频时的正则 |
-| `audioReadProviders` | `['antigravity']` | 具备二进制音频读取能力的路由白名单；不在名单内一律只回曲目字幕，不采集 |
+| `audioModelPatterns` | `['^gemini-', 'astra', 'audio', '^kimi-', '^k[0-9]']` | 目录缺省时用来解释「像音频模型但路由读不了」的原因；reader 路由不看它 |
+| `audioReadProviders` | `['antigravity']` | 具备二进制音频读取能力的路由白名单；这是当前唯一能把 WAV 送进模型的通道 |
 | `attachAudio` | `false` | 命中路由时把 WAV 也写进 `ctx.attachments` |
 | `injectHintOnListen` | `true` | 每轮注入一行曲目（60 秒缓存，同一行不重复） |
 | `fallbackMic` | `false` | 回环打不开时退麦克风，并标 `source=mic_fallback` |
@@ -57,7 +57,7 @@ DSH： listen_now → 曲目 + 20 秒 WAV → 直接说出歌名、歌手，以�
 | `interval_s` | 15–60（仅 `continuous`） | 25 |
 | `max_rounds` | 1–50（仅 `continuous`） | 8 |
 
-- `action=listen`：能识别曲目就返回曲目和进度；路由同时通过“模型接受音频输入”和“可读二进制音频文件”两道门时，切最近 N 秒 WAV 返回 `audio.path`、体积、时长和电平；否则只回曲目文字并说明原因，采集服务不会启动。
+- `action=listen`：能识别曲目就返回曲目和进度；路由是 reader 路由（`provider` 在 `audioReadProviders` 里）时切最近 N 秒 WAV，返回 `mode: path`、`audio.path`、体积、时长和电平；其余路由只回曲目文字并说明原因，采集服务不会启动。
 - `action=listen` + `mode=continuous`：在 `once` 的行为之后再为**当前会话**装上一个续听循环——只有这一轮的模型路由真的能听音频、且这次拿到了有效音频才会装上；路由不够格时附带 `continuous: null` 不装。若本会话已有一个进行中的循环，再带 `mode=continuous` 调 `listen` 只是**取下一段**：沿用同一个会话循环、累计轮数、间隔与上限，不会拆掉或重置。达到 `max_rounds` 后该会话的循环标为 `exhausted`，后续再带 `mode=continuous` 的取片仍会返回这次的切片，但不会新开循环；要重新开始得先 `action=stop`（或显式 `mode=once` 清掉记录，再重新 `continuous`）。
 - `action=listen`（`mode=once`，默认）：显式单次取片，仍是“一次就停”——会拆掉本会话先前装上的循环。
 - `action=stop`：拆除当前会话的续听循环（等待中立刻放行，`exhausted` 记录一并清掉）并停掉采集服务。
@@ -74,11 +74,11 @@ DSH： listen_now → 曲目 + 20 秒 WAV → 直接说出歌名、歌手，以�
 
 ## 音频怎么送到模型
 
-先说清约束：DSH 0.2.2 的模型模态表只有 `text` 和 `image`，没有 `audio`；`ctx.attachments` 存的 WAV 进到上下文也只是可以用文件工具读的路径，不会变成音频输入。能不能真正“听”，取决于宿主路由（provider）和它后面的读取通道。插件不假装能，按下面的顺序判定：
+先说清约束：DSH 的模型模态表只有 `text` 和 `image`（0.3.0-rc.1 的 `ModelModalityMap` 依然如此），没有 `audio`；`ctx.attachments` 存的 WAV 进到上下文也只是可以用文件工具读的路径，不会变成音频输入。能不能真正“听”，取决于宿主路由后面有没有一个能读二进制音频的读取通道。插件不假装能，按下面的顺序判定：
 
-- 两道门都要过：① 模型接受音频输入——先问模型目录 `ctx.llm.resolveModelInfo(provider, model)` 的 `inputModalities`，带 `audio` 才算，目录明确不带就只回字幕，正则不能覆盖它；目录没有答案时才看用户正则（`audioModelPatterns`）。② 路由本身能读二进制音频文件——`provider` 在 `audioReadProviders` 里（默认只有 `antigravity`，即 dsh-agy-link 内置的 `read_file`）。
-- 两道门都过：返回 `%TEMP%` 绝对路径 `audio.path`，交给路由的读取工具。
-- 任何一道没过：只返回曲目和进度（`mode: caption`），`audio: null`，`delivery.reason` 写明是模型不支持（`model_catalog_no_audio` / `unrecognized_model`）还是路由读不了（`route_cannot_read_audio`），且不启动采集服务。不再给非 antigravity 路由返回路径或附件。
+- 唯一能听的通道是 reader 路由：`provider` 在 `audioReadProviders` 里（默认只有 `antigravity`，即 dsh-agy-link 内置的 `read_file`，它能把 WAV 直接读进 Gemini）。对这些路由 `listen_now` 返回 `mode: path`，给出 `%TEMP%` 绝对路径和提示，模型用自己的 `read_file` 打开即可听到内容。
+- 如果未来 DSH 目录真的声明了 `audio`（`ctx.llm.resolveModelInfo(provider, model).inputModalities` 含 `audio`）且路由可读文件，返回 `mode: audio`。
+- 其余路由：只返回曲目和进度（`mode: caption`），`audio: null`，`delivery.reason` 写明是模型不支持（`model_catalog_no_audio` / `unrecognized_model`）还是路由读不了（`route_cannot_read_audio`），且不启动采集服务。
 
 ## 明确的边界
 

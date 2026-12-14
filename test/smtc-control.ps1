@@ -1,4 +1,4 @@
-param(
+﻿param(
     [ValidateSet('status', 'pause', 'play')]
     [string]$Action = 'status',
     [string]$Match = 'AppleMusic'

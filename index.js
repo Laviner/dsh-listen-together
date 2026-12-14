@@ -294,29 +294,32 @@ export function matchesAudioModel(modelId, patterns) {
 }
 
 /**
- * Decide what a listen hands back for this route. The route must both accept
- * audio input (catalog declaration first, id patterns only when the catalog is
- * silent) and be able to read a binary audio file; a route that can do neither
+ * Decide what a listen hands back for this route. DSH's model catalog has no
+ * audio modality (ModelModality is text|image only), so "the model accepts
+ * audio" is never true on the wire. The real channel is a route whose built-in
+ * tool can read a binary audio file: that route gets the WAV path in text and
+ * the model opens it with its own reader. A route whose catalog declares audio
+ * still gets the attachment/path when it can also read files; everything else
  * gets the track caption and never receives a WAV path.
  *
  * @param {{modelId?: string, patterns?: RegExp[], provider?: string, modalities?: string[], canReadAudio?: boolean}} input - route facts.
- * @returns {{mode: 'audio' | 'caption', transport: string, provider: string, model: string, reason: string}} delivery plan.
+ * @returns {{mode: 'audio' | 'path' | 'caption', transport: string, provider: string, model: string, reason: string}} delivery plan.
  */
 export function planDelivery({ modelId = '', patterns = [], provider = '', modalities = undefined, canReadAudio = undefined } = {}) {
   const declared = Array.isArray(modalities) ? modalities : undefined
-  const modelAudio = declared === undefined ? matchesAudioModel(modelId, patterns) : declared.includes('audio')
+  const catalogAudio = declared !== undefined && declared.includes('audio')
   const readable = canReadAudio === undefined ? provider === 'antigravity' : Boolean(canReadAudio)
-  if (modelAudio && readable) {
-    return {
-      mode: 'audio',
-      transport: 'path',
-      provider,
-      model: modelId,
-      reason: declared === undefined ? 'pattern_match' : 'model_catalog_audio',
-    }
+  if (catalogAudio && readable) {
+    return { mode: 'audio', transport: 'path', provider, model: modelId, reason: 'model_catalog_audio' }
+  }
+  if (readable) {
+    // The reader route hears the file itself; the catalog's text|image answer
+    // describes the wire, not the CLI's read_file capability.
+    return { mode: 'path', transport: 'reader', provider, model: modelId, reason: 'route_reader' }
   }
   let reason
-  if (modelAudio && !readable) reason = 'route_cannot_read_audio'
+  if (catalogAudio) reason = 'route_cannot_read_audio'
+  else if (declared === undefined && matchesAudioModel(modelId, patterns)) reason = 'route_cannot_read_audio'
   else if (declared === undefined) reason = 'unrecognized_model'
   else reason = 'model_catalog_no_audio'
   return { mode: 'caption', transport: 'none', provider, model: modelId, reason }
@@ -505,7 +508,7 @@ export async function captureSnapshot(state, seconds, hooks = {}, options = {}) 
 
 export function listenNowTool(state, ctx, inner) {
   const settings = state.settings
-  return {
+  return losslessToolOutput({
     name: 'listen_now',
     description:
       'Listen along on this Windows machine: read the playing track and capture the last N seconds of system audio as a WAV path. Audio is only handed out when the calling route both accepts audio input (catalog declaration or configured id pattern) and has a binary audio reader; other routes get the track caption and no capture starts. In once mode (default) one slice is returned. In continuous mode a session-level loop is armed: at each turn boundary it waits interval_s (waking early on a track change) and steers one fresh listening step, until stop, a user message, playback pause or max_rounds.',
@@ -594,12 +597,13 @@ export function listenNowTool(state, ctx, inner) {
         disarmSession(state, agent)
       }
       const hooks = state.readTrackFn ? { readTrackFn: state.readTrackFn } : {}
+      const wantsAudio = delivery.mode !== 'caption'
       const result = state.captureFn
-        ? await state.captureFn({ seconds, hooks, wantAudio: delivery.mode === 'audio' })
-        : await captureSnapshot(state, seconds, hooks, { wantAudio: delivery.mode === 'audio' })
+        ? await state.captureFn({ seconds, hooks, wantAudio: wantsAudio })
+        : await captureSnapshot(state, seconds, hooks, { wantAudio: wantsAudio })
       const payload = await composeSnapshot(result, delivery, state, inner)
       if (mode !== 'continuous') return { ...payload, listen_mode: 'once' }
-      if (delivery.mode !== 'audio') {
+      if (delivery.mode === 'caption') {
         return { ...payload, listen_mode: 'continuous', continuous: null, text: `${payload.text}\n这条路由听不了音频，不启动伴听循环。` }
       }
       if (payload.ok !== true) {
@@ -636,6 +640,23 @@ export function listenNowTool(state, ctx, inner) {
         text: `${payload.text}\n伴听循环已启动：每 ${intervalS} 秒或切歌时续听，最多 ${maxRounds} 轮；用户插话、暂停或 stop 即停。`,
       }
     },
+  })
+}
+
+function losslessToolOutput(tool) {
+  const execute = tool.execute.bind(tool)
+  tool.execute = async (...args) => losslessOutput(await execute(...args))
+  return tool
+}
+
+function losslessOutput(value) {
+  // DSH validates tool results as lossless JSON: undefined fields and
+  // non-finite numbers do not survive the wire, so strip them here.
+  if (value === null || value === undefined) return value
+  try {
+    return JSON.parse(JSON.stringify(value))
+  } catch {
+    return null
   }
 }
 
@@ -655,7 +676,7 @@ function renderResult(value) {
   const lines = []
   if (typeof value?.text === 'string' && value.text !== '') lines.push(value.text)
   lines.push(JSON.stringify(value, null, 2))
-  return lines.join('\n')
+  return [{ type: 'text', text: lines.join('\n') }]
 }
 
 /**
@@ -718,7 +739,7 @@ export async function resolveInputModalities(ctx, route) {
 export async function composeSnapshot(result, delivery, state, inner) {
   const trackLine = formatTrackLine(result.track)
   const base = { ok: result.ok, mode: delivery.mode, delivery, track: result.track ?? null, audio: null }
-  if (delivery.mode === 'audio') {
+  if (delivery.mode !== 'caption') {
     if (result.ok !== true || !result.audio) {
       const head = trackLine === '' ? '' : `${trackLine}\n`
       return { ...base, ok: false, error: result.error ?? 'audio_unavailable', text: `${head}${result.text ?? '拿不到音频。'}\n${routeNote(delivery)}` }
@@ -743,6 +764,9 @@ function routeNote(delivery) {
   const model = delivery.model === '' ? '' : `/${delivery.model}`
   if (delivery.mode === 'caption') {
     return `当前路由 ${route}${model} 不支持音频输入（${delivery.reason}），只回曲目信息，不给音频字节。`
+  }
+  if (delivery.mode === 'path') {
+    return `音频文件在返回值 audio.path；用 ${route}${model} 的二进制读取工具（例如 read_file）打开它就能听到内容。`
   }
   return `音频路径交给 ${route}${model} 的读取通道使用。`
 }
