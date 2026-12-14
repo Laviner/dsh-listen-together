@@ -127,8 +127,8 @@ function integerInRange(value, min, max, field) {
 }
 
 /**
- * Ordered interpreter candidates: configured path, env override, PATH names,
- * the py launcher, then the usual Windows install roots.
+ * Ordered interpreter candidates: configured path, env override, `python` from
+ * PATH, then the py launcher.
  *
  * @param {object} settings - normalized config.
  * @param {NodeJS.ProcessEnv} [env] - environment to read.

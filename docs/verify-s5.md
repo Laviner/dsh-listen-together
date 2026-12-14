@@ -36,10 +36,10 @@
 
 ### Chrome 单独播放（场景 `chrome`）
 
-- 先用 `test/smtc-control.ps1 -Action pause -Match AppleMusic` 通过 SMTC `TryPauseAsync` 停住 Apple Music，`smtc_now.ps1` 随即 `active:false, reason:no_playing_session`；之后才启动 Chrome（屏幕外、独立临时 profile、autoplay），页面是 `test/browser-player.html`，`src=/evidence/sample-am-20261215-0258-48k-stereo.wav`，元数据 `title=LT Chrome Alone, artist=Local Evidence`。
+- 先用 `test/smtc-control.ps1 -Action pause -Match AppleMusic` 通过 SMTC `TryPauseAsync` 停住 Apple Music，`smtc_now.ps1` 随即 `active:false, reason:no_playing_session`；之后才启动 Chrome（屏幕外、独立临时 profile、autoplay），页面是 `test/browser-player.html`。音源不再依赖被 git 忽略的 `evidence/*.wav`：脚本每次在临时目录生成 12 秒 440 Hz 测试音（`tone.wav`）并把页面一起拷过去托管，元数据 `title=LT Chrome Alone, artist=Local Evidence`。
 - 负例：轨道 `LT Chrome Alone - Local Evidence`，`mode: caption`、`audio: null`、`service_started: false`。
-- 正例：`ok: true`、`mode: audio`；`track: LT Chrome Alone - Local Evidence`、`source: smtc`、`status: playing`、`app: Chrome.127.0.0.1_layer.html...`；WAV 960,044 B（数据 960,000 B）、48 kHz / 2 ch / 16-bit / 5.00 s、峰值比 **0.2903**。这份 WAV 回环到的是当时唯一在放的 Chrome，不混 Apple Music。
-- 证据：`evidence/rev11-chrome-2026-12-14-19-34-26.json`、`evidence/rev11-chrome-2026-12-14-19-34-26.wav`。
+- 正例：`ok: true`、`mode: path`（rev 12 起；rev 11 历史记录为 `audio`）；`track: LT Chrome Alone - Local Evidence`、`source: smtc`、`status: playing`、`app: Chrome.127.0.0.1_layer.html...`；WAV 960,044 B（数据 960,000 B）、48 kHz / 2 ch / 16-bit / 5.00 s、峰值比 **0.2903**。这份 WAV 回环到的是当时唯一在放的 Chrome，不混 Apple Music。
+- 证据：`evidence/rev11-chrome-2026-12-14-19-34-26.json`、`evidence/rev11-chrome-2026-12-14-19-34-26.wav`；JSON 里的用户目录与临时路径已替换为 `%TEMP%\\…`，曲名歌手是占位符。
 - 结束清理：按 profile 结束测试 Chrome、停采集服务、删除临时 profile；然后用 SMTC `TryPlayAsync` 恢复 Apple Music，`smtc-control.ps1 -Action status` 确认回到 `Playing`。
 
 ## 边界（沿用阶段一结论）
@@ -49,4 +49,4 @@
 
 ## 门
 
-`audit_check`（dsh-listen-together）：见账本最近一次运行；g-index-syntax、g-index-tests、g-smtc-selftest、g-ps-selftest、g-py-syntax、g-py-selftest 全量跑。
+`audit_check`（dsh-listen-together）：g-index-syntax、g-index-tests、g-ps-selftest、g-py-syntax、g-py-selftest、coverage 全量跑；最近一次见账本。

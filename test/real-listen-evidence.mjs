@@ -52,6 +52,32 @@ function readWav(file) {
   }
 }
 
+function writeToneWav(file, seconds = 12) {
+  // Chrome scenario needs an audible source that a clean clone can generate.
+  const rate = 48000
+  const frames = rate * seconds
+  const buf = Buffer.alloc(44 + frames * 4)
+  buf.write('RIFF', 0, 'ascii')
+  buf.writeUInt32LE(36 + frames * 4, 4)
+  buf.write('WAVE', 8, 'ascii')
+  buf.write('fmt ', 12, 'ascii')
+  buf.writeUInt32LE(16, 16)
+  buf.writeUInt16LE(1, 20)
+  buf.writeUInt16LE(2, 22)
+  buf.writeUInt32LE(rate, 24)
+  buf.writeUInt32LE(rate * 4, 28)
+  buf.writeUInt16LE(4, 32)
+  buf.writeUInt16LE(16, 34)
+  buf.write('data', 36, 'ascii')
+  buf.writeUInt32LE(frames * 4, 40)
+  for (let i = 0; i < frames; i += 1) {
+    const sample = Math.round(Math.sin((2 * Math.PI * 440 * i) / rate) * 0.2 * 32767)
+    buf.writeInt16LE(sample, 44 + i * 4)
+    buf.writeInt16LE(sample, 46 + i * 4)
+  }
+  writeFileSync(file, buf)
+}
+
 function makeState() {
   return { settings: normalizeConfig({}), service: null, python: null, lastStatus: null, continuousSessions: new Map() }
 }
@@ -75,24 +101,28 @@ function smtcNow() {
 async function runScenario() {
   let server = null
   let profile = null
+  let serveDir = null
   const base = { scenario, at: new Date().toISOString(), seconds }
   const state = makeState()
   const tool = listenNowTool(state, { get: () => null }, { get: () => null })
   try {
     if (scenario === 'chrome') {
       profile = mkdtempSync(join(tmpdir(), 'lt-chrome-real-'))
-      server = spawn(findPython(), ['-m', 'http.server', '38745', '--bind', '127.0.0.1', '--directory', projectRoot], { stdio: 'ignore' })
+      const serve = mkdtempSync(join(tmpdir(), 'lt-chrome-serve-'))
+      serveDir = serve
+      copyFileSync(join(projectRoot, 'test', 'browser-player.html'), join(serve, 'browser-player.html'))
+      writeToneWav(join(serve, 'tone.wav'))
+      server = spawn(findPython(), ['-m', 'http.server', '38745', '--bind', '127.0.0.1', '--directory', serve], { stdio: 'ignore' })
       for (let i = 0; i < 40; i += 1) {
         await sleep(150)
         try {
-          const response = await fetch('http://127.0.0.1:38745/test/browser-player.html')
+          const response = await fetch('http://127.0.0.1:38745/browser-player.html')
           if (response.ok) break
         } catch {
           // server still starting
         }
       }
-      const src = '/evidence/sample-am-20261215-0258-48k-stereo.wav'
-      const url = `http://127.0.0.1:38745/test/browser-player.html?src=${encodeURIComponent(src)}&title=${encodeURIComponent('LT Chrome Alone')}&artist=${encodeURIComponent('Local Evidence')}&album=${encodeURIComponent('Real Path')}`
+      const url = `http://127.0.0.1:38745/browser-player.html?src=${encodeURIComponent('/tone.wav')}&title=${encodeURIComponent('LT Chrome Alone')}&artist=${encodeURIComponent('Local Evidence')}&album=${encodeURIComponent('Real Path')}`
       launchBrowser({ browser: findBrowser(), url, profile })
       let seen = null
       for (let i = 0; i < 40; i += 1) {
@@ -134,7 +164,7 @@ async function runScenario() {
       audio: result.audio,
       text: result.text,
     }
-    if (result.ok !== true || result.mode !== 'audio' || !result.audio?.path || !existsSync(result.audio.path)) {
+    if (result.ok !== true || (result.mode !== 'audio' && result.mode !== 'path') || !result.audio?.path || !existsSync(result.audio.path)) {
       throw new Error(`positive route check failed: ${JSON.stringify(base)}`)
     }
     base.wav = readWav(result.audio.path)
@@ -154,6 +184,9 @@ async function runScenario() {
     if (profile) {
       await sleep(500)
       try { rmSync(profile, { recursive: true, force: true }) } catch { /* profile still held by a dying browser */ }
+    }
+    if (serveDir) {
+      try { rmSync(serveDir, { recursive: true, force: true }) } catch { /* served files are temp only */ }
     }
   }
 }

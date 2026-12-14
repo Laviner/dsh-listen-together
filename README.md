@@ -32,7 +32,7 @@ DSH： listen_now → 曲目 + 20 秒 WAV → 直接说出歌名、歌手，以�
 | 键 | 默认 | 作用 |
 | --- | --- | --- |
 | `enabled` | `true` | 关掉等于没装 |
-| `pythonPath` | `''` | 指定解释器；空则依次探 `python`、`py -3`、`C:/Python315/python.exe` |
+| `pythonPath` | `''` | 指定解释器；空则依次探 `DSH_LISTEN_PYTHON`、`python`、`py -3`（不再扫描安装目录） |
 | `port` | `38651` | 采集服务端口，只绑 127.0.0.1 |
 | `bufferSeconds` | `30` | 环形缓冲长度 |
 | `defaultSeconds` / `minSeconds` / `maxSeconds` | `20` / `5` / `30` | `listen` 切片长度 |

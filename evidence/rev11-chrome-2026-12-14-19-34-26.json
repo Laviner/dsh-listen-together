@@ -52,12 +52,12 @@
       "status": "playing"
     },
     "audio": {
-      "path": "C:\\Users\\vSKR\\AppData\\Local\\Temp\\dsh-win-bash-262024-90f44245\\dsh-listen-together\\clip-20261215-033430-558404.wav",
+      "path": "%TEMP%\\dsh-listen-together\\clip-20261215-033430-558404.wav",
       "bytes": 960000,
       "peak": 0.2903,
       "seconds": 5
     },
-    "text": "LT Chrome Alone - Local Evidence（进度 0:00/0:12）\n已切出最近 5 秒：C:\\Users\\vSKR\\AppData\\Local\\Temp\\dsh-win-bash-262024-90f44245\\dsh-listen-together\\clip-20261215-033430-558404.wav（peak 0.2903）\n音频路径交给 antigravity/gemini-4-neon 的读取通道使用。"
+    "text": "LT Chrome Alone - Local Evidence（进度 0:00/0:12）\n已切出最近 5 秒：%TEMP%\\dsh-listen-together\\clip-20261215-033430-558404.wav（peak 0.2903）\n音频路径交给 antigravity/gemini-4-neon 的读取通道使用。"
   },
   "wav": {
     "riff": "RIFF",
