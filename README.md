@@ -60,6 +60,24 @@ DSH： listen_now → 曲目 + 20 秒 WAV → 直接说出歌名、歌手，以�
 - 切片写 `%TEMP%/dsh-listen-together/`，只留最近 3 个，不写工作区。
 - 端口只绑 `127.0.0.1`，不出本机；不上传任何音频。
 
+## 采集服务
+
+插件按需拉起一个 detached 子进程，只绑 `127.0.0.1`：
+
+```powershell
+python scripts/audio_ring.py --service --port 38651 --buffer-seconds 30
+```
+
+| 端点 | 作用 |
+| --- | --- |
+| `GET /status` | 缓冲秒数、最近 1 秒 RMS/峰值 dBFS、静音秒数、降级原因 |
+| `GET /snapshot?seconds=20` | 切出最近 N 秒（5–30）WAV，返回路径、时长、电平 |
+| `GET /stop` | 停止服务 |
+
+`--probe` 打开一次默认回环设备并报告设备与电平，用来排查「有声音但抓不到」。`--self-test` 不需要声卡，覆盖环形缓冲、重采样、声道对选择、错误分类和切片清理。
+
+回环端点空闲时不产生回调，所以刚启动的几秒 `buffered_sec` 是 0，`/snapshot` 返回 409 `buffer_too_short`；有声音播放后开始累积。
+
 ## 结构
 
 ```
