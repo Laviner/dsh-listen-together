@@ -98,7 +98,7 @@ python scripts/audio_ring.py --service --port 38651 --buffer-seconds 30
 | 最近 1 秒静音 | 409 `silent_stream` | 不写 |
 | 设备不可用（独占等） | 503 `audio_unavailable` + `audio_unavailable_reason: device_unavailable` | 不写 |
 
-`--probe` 打开一次默认回环设备并报告设备与电平，用来排查「有声音但抓不到」。`--self-test` 不需要声卡，覆盖环形缓冲、重采样、声道对选择、错误分类和切片清理。`--write-tone` 和 `--simulate-device-error` 是给门用的测试钩子，后者在没有真实设备失败时验证降级响应，不碰硬件。
+`--probe` 打开一次默认回环设备并报告设备与电平，用来排查「有声音但抓不到」。`--self-test` 不需要声卡，覆盖环形缓冲、重采样、声道对选择、错误分类和切片清理。`--simulate-silence` 和 `--simulate-device-error` 是给门用的测试钩子：本机常驻播放音乐，静音混音制造不出来；独占会打断 Dolby Access 链路，也只验证响应契约，不碰硬件。
 
 回环端点空闲时不产生回调，所以刚启动的几秒 `buffered_sec` 是 0；有声音播放后开始累积。
 
@@ -111,8 +111,6 @@ scripts/audio_ring.py WASAPI 回环 → 设备原生格式环形缓冲（48 kHz 
 test/smoke.mjs        单元 + 契约测试
 test/browser-player.html  真实浏览器媒体会话（Media Session + 本地音源），门用
 test/browser-helpers.mjs  起 Chrome/Edge 与本地 HTTP 音源，屏幕外窗口
-test/play-tone.ps1    屏幕外窗口播放器，专门测窗口标题回退
-test/hold-exclusive.ps1   真实 WASAPI 独占持有者，测独占降级
 docs/phase1-evidence.md   阶段一实机证据（OS、播放器、原始 JSON 与耗时）
 ```
 
@@ -121,13 +119,13 @@ docs/phase1-evidence.md   阶段一实机证据（OS、播放器、原始 JSON �
 ```powershell
 node --check index.js
 node test/smoke.mjs
-node test/check-smtc-selftest.mjs   # 真跑 powershell.exe：自检、真实浏览器 SMTC、窗口回退、空闲、耗时
-node test/check-audio-ring.mjs      # 真开回环：真实浏览器切片、WAV 头/码率、电平、静音钩子、模拟设备错误
+node test/check-smtc-selftest.mjs   # 真跑 powershell.exe：自检、当前真实播放、强制窗口分支、标题过滤、耗时
+node test/check-audio-ring.mjs      # 真开回环：当前真实播放切片、WAV 头/码率、电平、静音钩子、设备错误钩子
 python scripts/audio_ring.py --self-test
 powershell -NoProfile -ExecutionPolicy Bypass -File scripts/smtc_now.ps1
 ```
 
-两道硬件门都要真实播放器：SMTC 门会拉起 Chrome（没装 Chrome 用 Edge），在屏幕外开一个 `--app` 窗口播 `test/browser-player.html`，靠 Media Session 注册系统媒体会话；音频门用同一个浏览器放 40 秒测试音，再用 `test/hold-exclusive.ps1` 真实独占设备。两门都串行跑（同一输出端点），单次 40–90 秒，`audit.json` 里给到 180 秒超时。本机没有真实设备失败的机器可以用 `--simulate-device-error device_unavailable` 测响应契约，证据里单独标注「模拟」。
+两道硬件门都**不合成、不播放测试音**，只观测机器此刻真实在放的声音：SMTC 门读取当前真实播放会话（SMTC 优先，其次窗口标题），并验证 `-ForceWindow` 与 `-ExpectTitle` 两条契约分支；音频门直接对默认端点里正在渲染的音乐切片，校验 44.1 kHz 下限、320 kbps 下限与 48 kHz 立体声默认契约。跑门之前系统里要有可听的声音，否则音频门会以「no audible playback」明确失败。静音与设备失败用 `--simulate-silence`、`--simulate-device-error` 两个钩子走真实 HTTP 处理器，证据里单独标注「钩子」。两门串行跑（同一输出端点），单次 30–60 秒，`audit.json` 给到 180 秒超时。
 
 窗口回退那条会在屏幕外开一个无任务的播放窗口，浏览器的 `--app` 窗口也在屏幕外，全程不弹对话框，不用 nohup 也看不到窗口。
 

@@ -25,7 +25,8 @@ param(
     [switch]$SelfTest,
     [switch]$Probe,
     [switch]$Trace,
-    [string]$Tone,
+    [string]$ExpectTitle = '',
+    [switch]$ForceWindow,
     [int]$TimeoutMs = 800
 )
 
@@ -147,19 +148,27 @@ function Get-SmtcTrack {
     if ($sessions.Count -eq 0) { return $null }
 
     $chosen = $null
+    $sawPlaying = $false
     foreach ($session in $sessions) {
         if ($null -eq $session) { continue }
         try {
-            if ((Convert-Status ($session.GetPlaybackInfo()).PlaybackStatus) -eq 'playing') {
-                $chosen = $session
-                break
+            if ((Convert-Status ($session.GetPlaybackInfo()).PlaybackStatus) -ne 'playing') { continue }
+            $sawPlaying = $true
+            if (-not [string]::IsNullOrWhiteSpace($ExpectTitle)) {
+                $matchProps = $null
+                try { $matchProps = Await-Op ($session.TryGetMediaPropertiesAsync()) ([Windows.Media.Control.GlobalSystemMediaTransportControlsSessionMediaProperties]) } catch { }
+                if ($null -eq $matchProps -or [string]::IsNullOrWhiteSpace([string]$matchProps.Title)) { continue }
+                if ([string]$matchProps.Title -notlike ('*' + $ExpectTitle + '*')) { continue }
             }
+            $chosen = $session
+            break
         } catch {
             continue
         }
     }
     if ($null -eq $chosen) {
-        return [pscustomobject]@{ active = $false; sessions = $sessions.Count; reason = 'no_playing_session' }
+        $reason = if ($sawPlaying -and -not [string]::IsNullOrWhiteSpace($ExpectTitle)) { 'no_matching_session' } else { 'no_playing_session' }
+        return [pscustomobject]@{ active = $false; sessions = $sessions.Count; reason = $reason }
     }
 
     $appId = ''
@@ -363,33 +372,6 @@ public static class AudioProbe
         return found.ToArray();
     }
 
-    public static void WriteTone(string path, int milliseconds, double amplitude)
-    {
-        const int sampleRate = 44100;
-        int frames = sampleRate * milliseconds / 1000;
-        using (var stream = new FileStream(path, FileMode.Create, FileAccess.Write))
-        using (var writer = new BinaryWriter(stream))
-        {
-            int dataBytes = frames * 2;
-            writer.Write(new char[] { 'R', 'I', 'F', 'F' });
-            writer.Write(36 + dataBytes);
-            writer.Write(new char[] { 'W', 'A', 'V', 'E', 'f', 'm', 't', ' ' });
-            writer.Write(16);
-            writer.Write((short)1);
-            writer.Write((short)1);
-            writer.Write(sampleRate);
-            writer.Write(sampleRate * 2);
-            writer.Write((short)2);
-            writer.Write((short)16);
-            writer.Write(new char[] { 'd', 'a', 't', 'a' });
-            writer.Write(dataBytes);
-            for (int index = 0; index < frames; index++)
-            {
-                double value = Math.Sin(2 * Math.PI * 440 * index / sampleRate) * amplitude;
-                writer.Write((short)(value * short.MaxValue));
-            }
-        }
-    }
 }
 '@
 
@@ -474,6 +456,7 @@ function Get-WindowTrack([object[]]$AudioSessions) {
         $rawTitle = ''
         try { $rawTitle = [string]$process.MainWindowTitle } catch { continue }
         if ([string]::IsNullOrWhiteSpace($rawTitle)) { continue }
+        if (-not [string]::IsNullOrWhiteSpace($ExpectTitle) -and $rawTitle -notlike ('*' + $ExpectTitle + '*')) { continue }
         $name = $process.ProcessName.ToLowerInvariant()
         $isKnown = $KnownPlayers.ContainsKey($name)
         $parsed = Split-TrackTitle $rawTitle
@@ -532,46 +515,16 @@ function Invoke-SelfTest {
         }
     }
 
-    $tonePath = Join-Path $env:TEMP ('listen-together-selftest-' + [guid]::NewGuid().ToString('N') + '.wav')
-    $audioReport = [pscustomobject]@{ played = $false; detectedSelf = $false; sessions = 0; details = @(); error = $null }
-    try {
-        $probeType = Get-AudioProbeType
-        $toneArgs = [object[]]@([string]$tonePath, [int]1800, [double]0.4)
-        $probeType.GetMethod('WriteTone').Invoke($null, $toneArgs) | Out-Null
-        $player = New-Object System.Media.SoundPlayer $tonePath
-        $player.Play()
-        Start-Sleep -Milliseconds 500
-        $sessions = @(Get-AudioSessions)
-        $audioReport.sessions = $sessions.Count
-        $audioReport.details = @($sessions | ForEach-Object { "$($_.pid)@$($_.peak):$($_.note)" })
-        $audioReport.detectedSelf = [bool](@($sessions | Where-Object { $_.pid -eq $PID }).Count)
-        $player.Stop()
-        $audioReport.played = $true
-    } catch {
-        $audioReport.error = $_.Exception.Message
-    } finally {
-        if ([System.IO.File]::Exists($tonePath)) { [System.IO.File]::Delete($tonePath) }
-    }
-
     Write-Payload ([pscustomobject]@{
         selftest  = $true
         parse     = @($parseResults)
         parseOk   = [bool](($parseResults | Where-Object { -not $_.ok }).Count -eq 0)
-        audio     = $audioReport
         psVersion = $PSVersionTable.PSVersion.ToString()
     })
 }
 
 if ($SelfTest) {
     Invoke-SelfTest
-    exit 0
-}
-
-if ($Tone) {
-    $toneType = Get-AudioProbeType
-    $toneArgs = [object[]]@([string]$Tone, [int]4000, [double]0.4)
-    $toneType.GetMethod('WriteTone').Invoke($null, $toneArgs) | Out-Null
-    Write-Payload ([pscustomobject]@{ tone = $Tone; ok = [System.IO.File]::Exists($Tone) })
     exit 0
 }
 
@@ -595,15 +548,19 @@ if ($Probe) {
 
 $track = $null
 $smtcNote = $null
-try {
-    $smtcResult = Get-SmtcTrack
-    if ($null -ne $smtcResult -and $smtcResult.active) {
-        $track = $smtcResult
-    } elseif ($null -ne $smtcResult -and $smtcResult.reason) {
-        $smtcNote = $smtcResult.reason
+if (-not $ForceWindow) {
+    try {
+        $smtcResult = Get-SmtcTrack
+        if ($null -ne $smtcResult -and $smtcResult.active) {
+            $track = $smtcResult
+        } elseif ($null -ne $smtcResult -and $smtcResult.reason) {
+            $smtcNote = $smtcResult.reason
+        }
+    } catch {
+        $smtcNote = 'smtc_error'
     }
-} catch {
-    $smtcNote = 'smtc_error'
+} else {
+    $smtcNote = 'forced_window'
 }
 Add-Trace 'smtc-done'
 

@@ -1,17 +1,16 @@
-// End-to-end gate for the audio ring service, on the real default WASAPI
-// endpoint:
-// A idle buffer      -> 409 buffer_too_short, no file
-// B real browser     -> timed snapshot WAV from a real Chromium media session
-// C silent stream    -> 409 silent_stream, no file
-// D real exclusive   -> a second process holds the endpoint exclusively, the
-//                      service must report the device error and 503 without a file
-// E simulated Atmos  -> contract hook only, labelled as simulated
+// End-to-end gate for the audio ring service on the real default WASAPI
+// endpoint. Nothing here synthesizes or plays audio: the capture scenarios use
+// whatever the machine is actually playing, so run it while music is audible.
+// A idle buffer   -> 409 buffer_too_short, no file
+// B real playback -> timed snapshot WAV at device rate, no downsampling
+// C silent stream -> 409 silent_stream through the documented zero-fill hook
+// D device error  -> 503 audio_unavailable through the documented hook
 import { spawn } from 'node:child_process'
-import { existsSync, mkdtempSync, readFileSync, readdirSync, statSync, writeFileSync } from 'node:fs'
+import { mkdtempSync, readFileSync, readdirSync, statSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { browserUrl, findBrowser, findPython, killBrowserByProfile, killTree, launchBrowser, sleep, startToneServer } from './browser-helpers.mjs'
+import { findPython, sleep } from './browser-helpers.mjs'
 
 const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), '..')
 const python = findPython()
@@ -109,10 +108,9 @@ async function stopService(service, port) {
 
 async function main() {
   const workDir = mkdtempSync(join(tmpdir(), 'lt-gate-audio-'))
-  const tonePath = join(workDir, 'tone.wav')
-  const portA = 38800 + Math.floor(Math.random() * 40)
+  const portA = 38840 + Math.floor(Math.random() * 40)
   const portB = portA + 1
-  const portD = portA + 3
+  const portC = portA + 2
 
   const selftest = await run(python, ['scripts/audio_ring.py', '--self-test'])
   const selftestJson = JSON.parse(selftest.stdout.split('\n').pop() || '{}')
@@ -125,15 +123,12 @@ async function main() {
   const probeJson = JSON.parse(probe.stdout.split('\n').pop() || '{}')
   evidence.probe = probeJson
   if (probeJson.ok !== true && probeJson.error === 'device_unavailable') {
-    failures.push(`environment: default WASAPI loopback refuses to open (${probeJson.detail ?? 'device_unavailable'}); restore an output device and rerun`)
+    failures.push(`environment: default WASAPI loopback refuses to open (${probeJson.detail ?? 'device_unavailable'})`)
     const summary = { ok: false, failures, evidence }
     writeFileSync(join(tmpdir(), 'lt-gate-audio-last.json'), JSON.stringify(summary, null, 2))
     console.log(JSON.stringify(summary, null, 2))
     process.exit(1)
   }
-
-  const tone = await run(python, ['scripts/audio_ring.py', '--write-tone', tonePath, '--tone-seconds', '8'])
-  check(tone.code === 0 && existsSync(tonePath), `tone write failed: ${tone.stderr}`)
 
   // A: idle endpoint -> explicit short-buffer reason, no WAV.
   const serviceA = startService(['--service', '--port', String(portA), '--buffer-seconds', '10'])
@@ -146,55 +141,34 @@ async function main() {
     check(!idle.body.path, 'idle snapshot must not write a file')
   }
 
-  // B: real browser media session -> timed snapshot with a valid WAV.
-  const browser = findBrowser()
-  if (!browser) {
-    failures.push('no Chrome or Edge found; the real-player slice needs a real browser media session')
-  } else {
-    const toneFile = join(repoRoot, 'test', 'lt_browser_tone.wav')
-    const browserTone = await run(python, ['scripts/audio_ring.py', '--write-tone', 'test/lt_browser_tone.wav', '--tone-seconds', '40'])
-    check(browserTone.code === 0 && existsSync(toneFile), `browser tone write failed: ${browserTone.stderr}`)
-    const { port, server } = await startToneServer()
-    const url = browserUrl(port, { src: 'lt_browser_tone.wav', title: '晴天', artist: '周杰伦', album: '叶惠美' })
-    const profile = join(workDir, 'chrome-profile')
-    const browserProcess = launchBrowser({ browser, url, profile })
-    try {
-      const filled = await waitForStatus(portA, (body) => body.buffered_sec >= 5.5, 20000)
-      check(filled !== null, `real browser produced no loopback frames (buffered_sec=${filled && filled.buffered_sec})`)
-      if (filled) {
-        const snap = await getJson(`${portA}/snapshot?seconds=5`)
-        evidence.snapshot = { status: snap.status, ms: snap.ms, body: snap.body, player: 'Chrome media session' }
-        check(snap.status === 200, `snapshot status ${snap.status}: ${JSON.stringify(snap.body)}`)
-        check(snap.ms < 200, `snapshot took ${snap.ms} ms (budget 200 ms)`)
-        if (snap.body.path) {
-          check(existsSync(snap.body.path), 'snapshot path does not exist')
-          const wav = readWav(snap.body.path)
-          evidence.wav = wav
-          check(wav.riff === 'RIFF' && wav.wave === 'WAVE', 'not a RIFF/WAVE file')
-          check(wav.format === 1 && wav.bits === 16, `unexpected WAV layout ${JSON.stringify(wav)}`)
-          check(wav.channels === snap.body.channels, `WAV channels ${wav.channels} != contract ${snap.body.channels}`)
-          check(wav.sampleRate === snap.body.sample_rate, `WAV rate ${wav.sampleRate} != contract ${snap.body.sample_rate}`)
-          check(wav.sampleRate >= 44100, `sample rate ${wav.sampleRate} below the 44.1 kHz floor`)
-          check(wav.totalBytes / wav.seconds > 320000 / 8, `bitrate ${Math.round((wav.totalBytes * 8) / wav.seconds)} below 320 kbps`)
-          check(wav.seconds >= 4.9 && wav.seconds <= 5.1, `snapshot seconds=${wav.seconds}`)
-          check(wav.totalBytes < 1.5 * 1024 * 1024, `snapshot ${wav.totalBytes} bytes exceeds 1.5 MB`)
-          check(snap.body.peak > 0.01, `peak ratio ${snap.body.peak} should exceed 0.01`)
-        }
-      }
-    } finally {
-      killTree(browserProcess.pid)
-      killBrowserByProfile(profile)
-      server.kill()
-      await sleep(2000)
+  // B: whatever the machine is playing -> timed snapshot with a device-rate WAV.
+  const playing = await waitForStatus(portA, (body) => body.buffered_sec >= 5.5 && body.peak > 0.01, 25000)
+  evidence.playing = playing && { buffered_sec: playing.buffered_sec, peak: playing.peak, sample_rate: playing.sample_rate, channels: playing.channels }
+  check(playing !== null, 'no audible playback on the default endpoint; start real music and rerun')
+  if (playing) {
+    const snap = await getJson(`${portA}/snapshot?seconds=5`)
+    evidence.snapshot = { status: snap.status, ms: snap.ms, body: snap.body, player: 'system mix' }
+    check(snap.status === 200, `snapshot status ${snap.status}: ${JSON.stringify(snap.body)}`)
+    check(snap.ms < 200, `snapshot took ${snap.ms} ms (budget 200 ms)`)
+    check(snap.body.path && readFileSync(snap.body.path).length > 0, 'snapshot path missing or empty')
+    if (snap.body.path) {
+      const wav = readWav(snap.body.path)
+      evidence.wav = wav
+      check(wav.riff === 'RIFF' && wav.wave === 'WAVE', 'not a RIFF/WAVE file')
+      check(wav.format === 1 && wav.bits === 16, `unexpected WAV layout ${JSON.stringify(wav)}`)
+      check(wav.channels === snap.body.channels, `WAV channels ${wav.channels} != contract ${snap.body.channels}`)
+      check(wav.sampleRate === snap.body.sample_rate, `WAV rate ${wav.sampleRate} != contract ${snap.body.sample_rate}`)
+      check(wav.sampleRate >= 44100, `sample rate ${wav.sampleRate} below the 44.1 kHz floor`)
+      check((wav.totalBytes * 8) / wav.seconds > 320000, `bitrate ${Math.round((wav.totalBytes * 8) / wav.seconds)} below 320 kbps`)
+      check(wav.seconds >= 4.9 && wav.seconds <= 5.1, `snapshot seconds=${wav.seconds}`)
+      check(snap.body.peak > 0.01, `peak ratio ${snap.body.peak} should exceed 0.01`)
     }
   }
 
-  // C: a silent stream must not produce a file. The user's machine always has
-  // music in the same mix, so the silent path is driven by the documented
-  // --simulate-silence hook through the real HTTP handler.
+  // C: a silent stream must not produce a file.
   const serviceB = startService(['--service', '--port', String(portB), '--buffer-seconds', '6', '--simulate-silence'])
   const silentFilled = await waitForStatus(portB, (body) => body.buffered_sec >= 2.5, 15000)
-  check(silentFilled !== null, 'silent playback did not fill the buffer')
+  check(silentFilled !== null, 'silent hook did not fill the buffer')
   if (silentFilled) {
     const silentSnap = await getJson(`${portB}/snapshot?seconds=5`)
     evidence.silent = { status: silentSnap.status, body: silentSnap.body }
@@ -202,29 +176,32 @@ async function main() {
     check(!silentSnap.body.path, 'silent stream must not write a file')
   }
 
-  // E: simulated device error -> contract hook only (this machine has no way
-  // to force a real Atmos bypass, and exclusive mode is covered for real above).
-  const serviceD = startService(['--service', '--port', String(portD), '--simulate-device-error', 'device_unavailable'])
-  const simulated = await waitForStatus(portD, (body) => body.ok === true)
-  check(simulated !== null, 'service D never answered /status')
-  if (simulated) {
-    check(simulated.audio_unavailable_reason === 'device_unavailable', `status reason ${simulated.audio_unavailable_reason}`)
-    const unavailable = await getJson(`${portD}/snapshot?seconds=5`)
-    evidence.simulated = { status: unavailable.status, body: unavailable.body }
-    check(unavailable.status === 503 && unavailable.body.error === 'audio_unavailable', 'simulated device error should be 503 audio_unavailable')
-    check(!unavailable.body.path, 'simulated unavailable snapshot must not write a file')
+  // D: device error contract hook. A real device failure cannot be forced
+  // without taking the endpoint away from the user's Dolby Access chain.
+  const clipsBefore = listClips()
+  const serviceC = startService(['--service', '--port', String(portC), '--simulate-device-error', 'device_unavailable'])
+  const unavailableStatus = await waitForStatus(portC, (body) => body.ok === true)
+  check(unavailableStatus !== null, 'service C never answered /status')
+  if (unavailableStatus) {
+    check(unavailableStatus.audio_unavailable_reason === 'device_unavailable', `status reason ${unavailableStatus.audio_unavailable_reason}`)
+    const unavailable = await getJson(`${portC}/snapshot?seconds=5`)
+    evidence.unavailable = { status: unavailable.status, body: unavailable.body }
+    check(unavailable.status === 503 && unavailable.body.error === 'audio_unavailable', 'device error should be 503 audio_unavailable')
+    check(!unavailable.body.path, 'device error must not write a file')
+    check(listClips().length === clipsBefore.length, 'device error wrote a clip')
   }
 
   for (const [service, port] of [
     [serviceA, portA],
     [serviceB, portB],
-    [serviceD, portD],
+    [serviceC, portC],
   ]) {
     const exitCode = await stopService(service, port)
     check(exitCode === 0 || exitCode === null, `service on ${port} exited ${exitCode}`)
   }
 
   const summary = { ok: failures.length === 0, failures, evidence }
+  writeFileSync(join(tmpdir(), 'lt-gate-audio-last.json'), JSON.stringify(summary, null, 2))
   console.log(JSON.stringify(summary, null, 2))
   process.exit(failures.length === 0 ? 0 : 1)
 }

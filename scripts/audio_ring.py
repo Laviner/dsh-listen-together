@@ -504,26 +504,6 @@ def port_open(port: int) -> bool:
         return probe.connect_ex(("127.0.0.1", port)) == 0
 
 
-def write_tone(path: Path, seconds: float, rate: int = 48000, amplitude: int = 12000) -> None:
-    import numpy as np
-
-    count = max(1, int(rate * seconds))
-    payload = (np.sin(np.arange(count) * 2.0 * math.pi * 440.0 / rate) * amplitude).astype("<i2")
-    with wave.open(str(path), "wb") as handle:
-        handle.setnchannels(1)
-        handle.setsampwidth(2)
-        handle.setframerate(rate)
-        handle.writeframes(payload.tobytes())
-
-
-def run_write_tone(args) -> int:
-    target = Path(args.write_tone).expanduser()
-    target.parent.mkdir(parents=True, exist_ok=True)
-    write_tone(target, args.tone_seconds, amplitude=args.tone_amplitude)
-    print(json.dumps({"ok": True, "path": str(target), "seconds": args.tone_seconds, "amplitude": args.tone_amplitude}))
-    return 0
-
-
 def run_service(args) -> int:
     if port_open(args.port):
         print(json.dumps({"ok": False, "error": "port_in_use", "port": args.port}))
@@ -705,9 +685,6 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--fallback-mic", action="store_true")
     parser.add_argument("--probe", action="store_true", help="open the loopback device once and report levels")
     parser.add_argument("--self-test", action="store_true", help="offline checks, no audio device needed")
-    parser.add_argument("--write-tone", metavar="PATH", help="write a 440 Hz test tone WAV and exit")
-    parser.add_argument("--tone-seconds", type=float, default=8.0)
-    parser.add_argument("--tone-amplitude", type=int, default=12000, help="0 writes silence, used by the gate")
     parser.add_argument(
         "--simulate-device-error",
         choices=["device_unavailable"],
@@ -723,8 +700,6 @@ def main(argv: list[str] | None = None) -> int:
         return run_selftest(args)
     if args.probe:
         return run_probe(args)
-    if args.write_tone:
-        return run_write_tone(args)
     if args.service:
         return run_service(args)
     parser.print_help()
