@@ -3,12 +3,13 @@ import test from 'node:test'
 
 import {
   apply,
+  attachContinuous,
   attachTurnHint,
   captureSnapshot,
   composeSnapshot,
+  continuousMessage,
   formatTrackLine,
   hintLine,
-  listenCommand,
   listenNowTool,
   matchesAudioModel,
   normalizeConfig,
@@ -109,16 +110,17 @@ test('playing track becomes exactly one stable hint line', () => {
   assert.equal(hintLine(null), '')
 })
 
-test('/listen on and off toggle the hint and status reports the track', async () => {
-  const state = { settings: normalizeConfig({}), listenOn: false }
-  const command = listenCommand(state, { readTrackFn: async () => ({ active: true, title: '晴天', artist: '周杰伦', position_sec: 60, duration_sec: 120 }) })
-  assert.equal((await command.handler({ rawInput: ' on ' })).kind, 'success')
-  assert.equal(state.listenOn, true)
-  const status = await command.handler({ rawInput: 'status' })
-  assert.match(status.text, /晴天 - 周杰伦/)
-  await command.handler({ rawInput: 'off' })
-  assert.equal(state.listenOn, false)
-  assert.equal((await command.handler({ rawInput: 'bogus' })).kind, 'error')
+test('catalog modalities outrank id patterns when both answer', () => {
+  const settings = normalizeConfig({})
+  const byCatalog = planDelivery({ modelId: 'gemini-4-neon', patterns: settings.audioModelPatterns, provider: 'antigravity', modalities: ['text'] })
+  assert.equal(byCatalog.mode, 'caption')
+  assert.equal(byCatalog.reason, 'model_catalog_no_audio')
+  const byPattern = planDelivery({ modelId: 'mystery-audio-model', patterns: settings.audioModelPatterns, provider: 'openai' })
+  assert.equal(byPattern.mode, 'audio')
+  assert.equal(byPattern.reason, 'pattern_match')
+  const unknown = planDelivery({ modelId: 'mystery-unknown-model', patterns: settings.audioModelPatterns, provider: 'openai', modalities: [] })
+  assert.equal(unknown.mode, 'caption')
+  assert.equal(unknown.reason, 'model_catalog_no_audio')
 })
 
 test('captureSnapshot skips the service when only text is wanted', async () => {
@@ -167,32 +169,31 @@ test('listen_now keeps one tool and a two-field schema', async () => {
   assert.equal(stopped.ok, true)
 })
 
-test('apply registers exactly one tool and one command', () => {
-  const registered = { tools: [], commands: [], preStep: null }
+test('apply registers one tool, the hint seam and the continuous seam', () => {
+  const registered = { tools: [], preStep: null, turnStopping: null }
   const inner = {
     tools: { register: (definition) => { registered.tools.push(definition); return () => {} } },
-    commands: { register: (definition) => { registered.commands.push(definition); return () => {} } },
     get: () => null,
   }
   const ctx = {
     inject: (_services, callback) => callback(inner),
     on: (event, handler) => {
       if (event === 'agent/pre-step') registered.preStep = handler
+      if (event === 'agent/turn-stopping') registered.turnStopping = handler
       return () => {}
     },
   }
   const dispose = apply(ctx, {})
   assert.equal(registered.tools.length, 1)
   assert.equal(registered.tools[0].name, 'listen_now')
-  assert.equal(registered.commands.length, 1)
-  assert.equal(registered.commands[0].name, 'listen')
   assert.equal(typeof registered.preStep, 'function')
+  assert.equal(typeof registered.turnStopping, 'function', 'continuous seam is registered even when the mode is off')
   dispose()
 })
 
 test('an injected hint rides before the current user message exactly once', async () => {
   const settings = normalizeConfig({})
-  const state = { settings, listenOn: true, lastHint: '', trackCache: { at: Date.now(), track: { active: true, title: '晴天', artist: '周杰伦' } } }
+  const state = { settings, lastHint: '', trackCache: { at: Date.now(), track: { active: true, title: '晴天', artist: '周杰伦' } } }
   let captured = null
   const ctx = { on: (event, handler) => { if (event === 'agent/pre-step') captured = handler; return () => {} } }
   attachTurnHint(ctx, state)
@@ -206,9 +207,48 @@ test('an injected hint rides before the current user message exactly once', asyn
   assert.equal(first.messages[1].source.kind, 'user')
   const second = await captured({ signal: { aborted: false }, turn: 2 }, async () => decision)
   assert.equal(second.messages.length, 1, 'unchanged track must not inject twice')
-  state.listenOn = false
-  const third = await captured({ signal: { aborted: false }, turn: 3 }, async () => decision)
-  assert.equal(third.messages.length, 1, 'listen off injects nothing')
+  let offHandler = null
+  attachTurnHint({ on: (event, handler) => { if (event === 'agent/pre-step') offHandler = handler; return () => {} } }, { settings: normalizeConfig({ injectHintOnListen: false }), lastHint: '', trackCache: state.trackCache })
+  const third = await offHandler({ signal: { aborted: false }, turn: 3 }, async () => decision)
+  assert.equal(third.messages.length, 1, 'hint off injects nothing')
+})
+
+test('continuous mode steers one message at the stop boundary while music plays', async () => {
+  const settings = normalizeConfig({ continuous: true })
+  const state = { settings, steerStreak: 0, trackCache: { at: Date.now(), track: { active: true, title: '晴天', artist: '周杰伦' } } }
+  const steered = []
+  const agent = { steer: (message) => steered.push(message) }
+  let handler = null
+  const ctx = { on: (event, listener) => { if (event === 'agent/turn-stopping') handler = listener; return () => {} } }
+  attachContinuous(ctx, state)
+  assert.equal(typeof handler, 'function')
+  await handler({ agent, turn: 2, signal: { aborted: false } })
+  assert.equal(steered.length, 1)
+  assert.equal(steered[0].source.kind, 'plugin:listen-together:continuous')
+  assert.match(steered[0].content[0].text, /晴天 - 周杰伦/)
+  assert.equal(state.steerStreak, 1)
+  state.trackCache = { at: Date.now(), track: { active: false } }
+  await handler({ agent, turn: 2, signal: { aborted: false } })
+  assert.equal(steered.length, 1, 'no steer when nothing is playing')
+  assert.equal(state.steerStreak, 0, 'inactive playback resets the streak')
+})
+
+test('continuous mode stops steering at the configured cap and respects aborts', async () => {
+  const settings = normalizeConfig({ continuous: true, continuousMaxSteers: 2 })
+  const state = { settings, steerStreak: 0, trackCache: { at: Date.now(), track: { active: true, title: '晴天' } } }
+  const steered = []
+  const agent = { steer: (message) => steered.push(message) }
+  let handler = null
+  attachContinuous({ on: (event, listener) => { if (event === 'agent/turn-stopping') handler = listener; return () => {} } }, state)
+  await handler({ agent, turn: 1, signal: { aborted: false } })
+  await handler({ agent, turn: 1, signal: { aborted: false } })
+  await handler({ agent, turn: 1, signal: { aborted: false } })
+  assert.equal(steered.length, 2, 'cap holds at continuousMaxSteers')
+  await handler({ agent, turn: 1, signal: { aborted: true } })
+  assert.equal(steered.length, 2, 'aborted turn steers nothing')
+  const message = continuousMessage(state, { active: true, title: '晴天', artist: '周杰伦' })
+  assert.equal(message.role, 'user')
+  assert.match(message.content[0].text, /伴听续听第 2 次/)
 })
 
 test('attachAudio stores the slice through the attachment seam', async () => {

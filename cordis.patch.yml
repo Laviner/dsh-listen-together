@@ -1,8 +1,8 @@
 # Bundle patch layer for dsh-listen-together.
 #
-# The row loads index.js as the Cordis host plugin. Nothing is injected into a
-# session until /listen on or a listen_now call; the audio capture service only
-# starts on first use.
+# The row loads index.js as the Cordis host plugin. A playing track is injected
+# as one user line before each step; the audio capture service only starts on
+# first use.
 #
 # Model ids are matched by regex, never by a hardcoded allowlist: a new audio
 # model works as soon as its id matches one of these patterns.
@@ -34,3 +34,8 @@
           - '^k[0-9]'
         injectHintOnListen: true
         attachAudio: false
+        # When the stop boundary arrives with music still playing, steer one
+        # continuation message instead of closing the turn. Off by default: an
+        # unattended playlist must not keep a turn alive without a person.
+        continuous: false
+        continuousMaxSteers: 12

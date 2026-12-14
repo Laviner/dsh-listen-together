@@ -12,7 +12,7 @@ DSH： listen_now → 曲目 + 20 秒 WAV → 直接说出歌名、歌手，以�
 ## 要求
 
 - Windows 10 或 11。XP/Vista/7/8 不支持：SMTC 和 WASAPI Loopback 都是 Win10 起的 API。
-- DSH 0.2.x（`ctx.tools` / `ctx.commands` / `ctx.attachments`）。
+- DSH 0.2.x（`ctx.tools` / `ctx.attachments` / `ctx.on` 的 `agent/pre-step` 与 `agent/turn-stopping` 钩子）。
 - Python 3.9+，装 `pyaudiowpatch` 和 `numpy`。没有则只用曲目识别，音频功能返回明确的不可用原因。
 - 系统自带 Windows PowerShell 5.1 即可，不需要 PowerShell 7。
 
@@ -25,7 +25,7 @@ DSH： listen_now → 曲目 + 20 秒 WAV → 直接说出歌名、歌手，以�
 
 再把 `@local/dsh-listen-together` 加进 `dsh.profile.bundles`，重启 DSH。
 
-重启后 `listen_now` 出现，`/listen on` 开启每轮轻量提示。
+重启后 `listen_now` 出现，`injectHintOnListen` 默认开启，每轮带一行当前曲目。
 
 ## 配置
 
@@ -38,11 +38,13 @@ DSH： listen_now → 曲目 + 20 秒 WAV → 直接说出歌名、歌手，以�
 | `defaultSeconds` / `minSeconds` / `maxSeconds` | `20` / `5` / `30` | `snapshot` 切片长度 |
 | `audioModelPatterns` | `['^gemini-', 'astra', 'audio', '^kimi-', '^k[0-9]']` | 模型 id 命中就走音频 |
 | `attachAudio` | `false` | 命中路由时把 WAV 也写进 `ctx.attachments` |
-| `injectHintOnListen` | `true` | `/listen on` 时每轮注入一行曲目 |
+| `injectHintOnListen` | `true` | 每轮注入一行曲目（60 秒缓存，同一行不重复） |
+| `continuous` | `false` | 音乐还在放时在 turn-stopping 处 steer 续听，直到曲目停止或达到上限 |
+| `continuousMaxSteers` | `12` | 连续续听的最大次数，防止长播放列表把一轮对话拖住 |
 | `fallbackMic` | `false` | 回环打不开时退麦克风，并标 `source=mic_fallback` |
 | `requestTimeoutMs` | `4000` | `/snapshot` 等本机请求超时 |
 
-## 工具与命令
+## 工具
 
 `listen_now` 只有一个参数组合：
 
@@ -55,14 +57,16 @@ DSH： listen_now → 曲目 + 20 秒 WAV → 直接说出歌名、歌手，以�
 - `start` / `stop`：启停后台采集进程（`snapshot` 需要音频时会自动启动）。
 - `status`：服务是否在跑、缓冲里有多少秒、最近一秒的电平。
 
-`/listen on` 开启后，每轮对话前注入一行 `现在在放：歌名 - 歌手`（曲目缓存 60 秒，不重复注入同一行）；`/listen off` 关掉，零 token；`/listen status` 查状态。注入走 `agent/pre-step` 的用户消息，不动 system prompt。
+`injectHintOnListen` 开启时，每轮对话前注入一行 `现在在放：歌名 - 歌手`（曲目缓存 60 秒，不重复注入同一行）。注入走 `agent/pre-step` 的用户消息，不动 system prompt。
+
+`continuous` 开启后，模型准备收尾时（`agent/turn-stopping`）如果歌还在放，就用 `agent.steer(...)` 递一条续听消息，机器接着跑下一步；曲目停了或达到 `continuousMaxSteers` 就自然收尾。默认关闭，避免无人值守的长循环。
 
 ## 音频怎么送到模型
 
 先说清约束：DSH 0.2.2 的模型模态表只有 `text` 和 `image`，没有 `audio`；`ctx.attachments` 存的 WAV 进到上下文也只是可以用文件工具读的路径，不会变成音频输入。能不能真正“听”，取决于宿主路由（provider）和它后面的读取通道。插件不假装能，按下面的顺序判定：
 
-- 先问模型目录：`ctx.llm.resolveModelInfo(provider, model)` 声明的 `inputModalities` 里带 `audio` 就直接走音频（当前核心版本一般不会声明）。
-- 再看用户正则：默认覆盖 `^gemini-`、`astra`、`audio`、`^kimi-`、`^k[0-9]`，新模型 id 命中即可，不用改代码。`audioModelPatterns` 可配。
+- 先问模型目录：`ctx.llm.resolveModelInfo(provider, model)` 声明的 `inputModalities` 就是权威答案——带 `audio` 走音频，明确不带就只回字幕，正则不能覆盖它。
+- 目录没有答案时再看用户正则：默认覆盖 `^gemini-`、`astra`、`audio`、`^kimi-`、`^k[0-9]`，新模型 id 命中即可，不用改代码。`audioModelPatterns` 可配。
 - 路由 `antigravity`（dsh-agy-link）：返回 `%TEMP%` 绝对路径，交给它内置的读取工具。
 - 其他命中正则的路由：返回路径，`attachAudio: true` 时同时写入 `ctx.attachments` 生成 durable 文件引用（默认关，开了会多一次磁盘读）。
 - 没命中、或模型目录明确声明不支持：只返回曲目和进度，不给 base64，理由写在返回文本里。
@@ -105,7 +109,7 @@ python scripts/audio_ring.py --service --port 38651 --buffer-seconds 30
 ## 结构
 
 ```
-index.js              DSH 主机插件：工具、/listen、模型路由判定、Python 探测、投递策略
+index.js              DSH 主机插件：工具、每轮提示与 turn-stopping 续听、模型模态门控、Python 探测、投递策略
 scripts/smtc_now.ps1  PowerShell 5.1：SMTC 优先 + 窗口标题兜底
 scripts/audio_ring.py WASAPI 回环 → 设备原生格式环形缓冲（48 kHz / 8 ch 端点）→ 默认 48 kHz 立体声 WAV 切片
 test/smoke.mjs        单元 + 契约测试

@@ -29,6 +29,8 @@ const DEFAULTS = {
   audioModelPatterns: ['^gemini-', 'astra', 'audio', '^kimi-', '^k[0-9]'],
   injectHintOnListen: true,
   attachAudio: false,
+  continuous: false,
+  continuousMaxSteers: 12,
 }
 
 export function apply(ctx, config = {}) {
@@ -36,26 +38,23 @@ export function apply(ctx, config = {}) {
   if (!settings.enabled) return
   const state = createState(settings)
 
-  ctx.inject(['tools', 'commands'], (inner) => {
-    const disposers = []
-    disposers.push(inner.tools.register(listenNowTool(state, ctx, inner)))
-    disposers.push(inner.commands.register(listenCommand(state)))
-    state.hintSink = attachTurnHint(ctx, state)
+  ctx.inject(['tools'], (inner) => {
+    state.disposeTool = inner.tools.register(listenNowTool(state, ctx, inner))
     return () => {
-      for (const dispose of disposers.splice(0)) {
-        try {
-          dispose()
-        } catch {
-          // A failed unregister must not keep the capture process alive.
-        }
+      try {
+        state.disposeTool?.()
+      } catch {
+        // A failed unregister must not keep the capture process alive.
       }
-      state.hintSink?.dispose?.()
-      void stopCaptureService(state)
     }
   })
 
+  state.hintSink = attachTurnHint(ctx, state)
+  state.continuousSink = attachContinuous(ctx, state)
+
   return () => {
     state.hintSink?.dispose?.()
+    state.continuousSink?.dispose?.()
     void stopCaptureService(state)
   }
 }
@@ -86,6 +85,8 @@ export function normalizeConfig(config = {}) {
     fallbackMic: Boolean(merged.fallbackMic),
     injectHintOnListen: Boolean(merged.injectHintOnListen),
     attachAudio: Boolean(merged.attachAudio),
+    continuous: Boolean(merged.continuous),
+    continuousMaxSteers: integerInRange(merged.continuousMaxSteers, 1, 50, 'continuousMaxSteers'),
   }
   if (settings.minSeconds > settings.maxSeconds) {
     throw new Error('listen-together: minSeconds must not exceed maxSeconds')
@@ -294,23 +295,19 @@ export function matchesAudioModel(modelId, patterns) {
  * @returns {{mode: 'audio' | 'caption', transport: string, provider: string, model: string, reason: string}} delivery plan.
  */
 export function planDelivery({ modelId = '', patterns = [], provider = '', modalities = undefined } = {}) {
-  const declared = Array.isArray(modalities) ? modalities : []
-  const audioCapable = declared.includes('audio') || matchesAudioModel(modelId, patterns)
-  if (audioCapable) {
-    return {
-      mode: 'audio',
-      transport: provider === 'antigravity' ? 'path' : 'path+attachment',
-      provider,
-      model: modelId,
-      reason: declared.includes('audio') ? 'model_catalog_audio' : 'pattern_match',
-    }
-  }
+  const declared = Array.isArray(modalities) ? modalities : undefined
+  // A catalog answer is authoritative even when it says no audio; the id
+  // patterns only fill the gap for routes the catalog does not know.
+  const audioCapable = declared === undefined ? matchesAudioModel(modelId, patterns) : declared.includes('audio')
+  const reason = declared === undefined
+    ? (audioCapable ? 'pattern_match' : 'unrecognized_model')
+    : (audioCapable ? 'model_catalog_audio' : 'model_catalog_no_audio')
   return {
-    mode: 'caption',
-    transport: 'none',
+    mode: audioCapable ? 'audio' : 'caption',
+    transport: audioCapable ? (provider === 'antigravity' ? 'path' : 'path+attachment') : 'none',
     provider,
     model: modelId,
-    reason: declared.length > 0 ? 'model_catalog_no_audio' : 'unrecognized_model',
+    reason,
   }
 }
 
@@ -482,7 +479,7 @@ export async function captureSnapshot(state, seconds, hooks = {}, options = {}) 
 export function listenNowTool(state, ctx, inner) {
   return {
     name: 'listen_now',
-    description: 'Read what the user is listening to on this Windows machine, or capture the last few seconds of system audio as a WAV path.',
+    description: 'Read what the user is listening to on this Windows machine, or capture the last few seconds of system audio as a WAV path. Audio is only handed out when the calling route declares audio input; other routes get the track caption.',
     parameters: {
       type: 'object',
       properties: {
@@ -520,7 +517,7 @@ export function listenNowTool(state, ctx, inner) {
           return { ok: true, action: 'start', port: started.port, source: status.source ?? 'unknown', text: `采集服务已在 127.0.0.1:${started.port} 运行（${status.source ?? 'unknown'}）。` }
         }
         const track = await readTrack(state.settings)
-        return { ok: true, action: 'status', track: track ?? null, listening: state.listenOn, text: track?.active ? `正在播放：${formatTrackLine(track)}` : '没有活动的播放会话。' }
+        return { ok: true, action: 'status', track: track ?? null, text: track?.active ? `正在播放：${formatTrackLine(track)}` : '没有活动的播放会话。' }
       }
       const route = readRoute(ctx, exec)
       const modalities = await resolveInputModalities(ctx, route)
@@ -653,38 +650,13 @@ async function saveAudioAttachment(inner, filePath) {
   }
 }
 
-export function listenCommand(state, hooks = {}) {
-  const read = hooks.readTrackFn ?? readTrack
-  return {
-    name: 'listen',
-    description: 'Turn the listen-along hint on or off, or show what is playing',
-    input: { hint: 'on | off | status' },
-    handler: async ({ rawInput }) => {
-      const word = String(rawInput ?? '').trim().toLowerCase()
-      if (word === 'on') {
-        state.listenOn = true
-        return { kind: 'success', text: '伴听已开：每轮会带一行当前曲目。' }
-      }
-      if (word === 'off') {
-        state.listenOn = false
-        return { kind: 'success', text: '伴听已关，不再注入。' }
-      }
-      if (word === 'status' || word === '') {
-        const track = await read(state.settings)
-        return { kind: 'success', text: state.listenOn ? `伴听开着。${track?.active ? `正在播放：${formatTrackLine(track)}` : '当前没有播放。'}` : '伴听关着。' }
-      }
-      return { kind: 'error', text: '用法：/listen on | off | status' }
-    },
-  }
-}
-
 /** Per-turn hint seam: one stable line while playing, nothing when closed or unchanged. */
 export function attachTurnHint(ctx, state) {
   if (typeof ctx.on !== 'function') return null
   const beforeStep = async (payload, next) => {
     const decision = await next()
     if (!decision || decision.kind === 'reject' || payload?.signal?.aborted) return decision
-    if (!state.listenOn || !state.settings.injectHintOnListen) return decision
+    if (!state.settings.injectHintOnListen) return decision
     try {
       const line = hintLine(await cachedTrack(state))
       if (line === '' || line === state.lastHint) return decision
@@ -706,6 +678,56 @@ export function attachTurnHint(ctx, state) {
     return { dispose: typeof dispose === 'function' ? dispose : () => {} }
   } catch {
     return null
+  }
+}
+
+/**
+ * Continuous listen seam: at the turn stop boundary, when music is still
+ * playing, steer one fresh message so the model keeps following along. The
+ * streak cap keeps a long playlist from holding a turn open forever.
+ *
+ * @param {object} ctx - root plugin context.
+ * @param {object} state - plugin state.
+ * @returns {{dispose: () => void} | null} detach handle, or null when the seam is unavailable.
+ */
+export function attachContinuous(ctx, state) {
+  if (typeof ctx.on !== 'function') return null
+  const onTurnStopping = async (payload) => {
+    if (!state.settings.continuous) {
+      state.steerStreak = 0
+      return
+    }
+    if (payload?.signal?.aborted) return
+    const agent = payload?.agent
+    if (!agent || typeof agent.steer !== 'function') return
+    if (state.steerStreak >= state.settings.continuousMaxSteers) return
+    try {
+      const track = await cachedTrack(state)
+      if (!track || track.active !== true) {
+        state.steerStreak = 0
+        return
+      }
+      state.steerStreak += 1
+      agent.steer(continuousMessage(state, track))
+    } catch {
+      // A failed nudge must never block the turn boundary.
+    }
+  }
+  try {
+    const dispose = ctx.on('agent/turn-stopping', onTurnStopping)
+    return { dispose: typeof dispose === 'function' ? dispose : () => {} }
+  } catch {
+    return null
+  }
+}
+
+export function continuousMessage(state, track) {
+  const line = hintLine(track)
+  return {
+    id: randomUUID(),
+    role: 'user',
+    source: { kind: 'plugin:listen-together:continuous', form: 'snapshot', sections: [{ name: HINT_SECTION, text: line }] },
+    content: [{ type: 'text', text: `（伴听续听第 ${state.steerStreak} 次）${line}` }],
   }
 }
 
@@ -745,8 +767,10 @@ function createState(settings) {
     service: null,
     lastStatus: null,
     python: null,
-    listenOn: false,
     hintSink: null,
+    continuousSink: null,
+    disposeTool: null,
+    steerStreak: 0,
     lastHint: '',
     trackCache: null,
   }
