@@ -1,0 +1,108 @@
+{
+  "schemaVersion": 1,
+  "authority": "map",
+  "at": "2026-12-14T10:58:40.018Z",
+  "by": "lead",
+  "mapSha": "e44513eff527a05c905283c7cbe66ea9ab77132eba4a5ff1392113e2ee874151",
+  "auditSha": "4043c2d711fc22707eef605f6102abf211de6eba91c64cafdac047f1e612205d",
+  "policy": {
+    "errorCount": 0,
+    "warningCount": 0,
+    "errors": [],
+    "warnings": []
+  },
+  "mapGates": {
+    "available": true,
+    "at": "2026-12-14T10:52:00.919Z",
+    "total": 5,
+    "passed": 5,
+    "red": 0,
+    "rows": [
+      {
+        "id": "g-index-syntax",
+        "status": "pass"
+      },
+      {
+        "id": "g-index-tests",
+        "status": "pass"
+      },
+      {
+        "id": "g-ps-selftest",
+        "status": "pass"
+      },
+      {
+        "id": "g-py-syntax",
+        "status": "pass"
+      },
+      {
+        "id": "g-py-selftest",
+        "status": "pass"
+      }
+    ]
+  },
+  "projectGates": {
+    "available": true,
+    "at": "2026-12-14T10:52:00.919Z",
+    "total": 6,
+    "passed": 6,
+    "red": 0,
+    "rows": [
+      {
+        "id": "g-index-syntax",
+        "status": "pass"
+      },
+      {
+        "id": "g-index-tests",
+        "status": "pass"
+      },
+      {
+        "id": "g-ps-selftest",
+        "status": "pass"
+      },
+      {
+        "id": "g-py-syntax",
+        "status": "pass"
+      },
+      {
+        "id": "g-py-selftest",
+        "status": "pass"
+      },
+      {
+        "id": "coverage",
+        "status": "pass"
+      }
+    ]
+  },
+  "projectGatesAt": "2026-12-14T10:52:00.919Z",
+  "projectGatesStale": false,
+  "gates": {
+    "available": true,
+    "at": "2026-12-14T10:52:00.919Z",
+    "total": 5,
+    "passed": 5,
+    "red": 0,
+    "rows": [
+      {
+        "id": "g-index-syntax",
+        "status": "pass"
+      },
+      {
+        "id": "g-index-tests",
+        "status": "pass"
+      },
+      {
+        "id": "g-ps-selftest",
+        "status": "pass"
+      },
+      {
+        "id": "g-py-syntax",
+        "status": "pass"
+      },
+      {
+        "id": "g-py-selftest",
+        "status": "pass"
+      }
+    ]
+  },
+  "stale": []
+}
