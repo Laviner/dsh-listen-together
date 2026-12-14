@@ -8,7 +8,7 @@ import { copyFileSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileS
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { listenNowTool, normalizeConfig, stopCaptureService } from '../index.js'
-import { findBrowser, findPython, killBrowserByProfile, launchBrowser, projectRoot, sleep } from './browser-helpers.mjs'
+import { findBrowser, findPython, killBrowserByProfile, launchBrowser, projectRoot, sleep, writeToneWav } from './browser-helpers.mjs'
 
 const rawArgs = process.argv.slice(2)
 const args = {}
@@ -50,32 +50,6 @@ function readWav(file) {
     seconds: Number((dataBytes / (sampleRate * channels * (bits / 8))).toFixed(2)),
     peak: Number(peak.toFixed(4)),
   }
-}
-
-function writeToneWav(file, seconds = 12) {
-  // Chrome scenario needs an audible source that a clean clone can generate.
-  const rate = 48000
-  const frames = rate * seconds
-  const buf = Buffer.alloc(44 + frames * 4)
-  buf.write('RIFF', 0, 'ascii')
-  buf.writeUInt32LE(36 + frames * 4, 4)
-  buf.write('WAVE', 8, 'ascii')
-  buf.write('fmt ', 12, 'ascii')
-  buf.writeUInt32LE(16, 16)
-  buf.writeUInt16LE(1, 20)
-  buf.writeUInt16LE(2, 22)
-  buf.writeUInt32LE(rate, 24)
-  buf.writeUInt32LE(rate * 4, 28)
-  buf.writeUInt16LE(4, 32)
-  buf.writeUInt16LE(16, 34)
-  buf.write('data', 36, 'ascii')
-  buf.writeUInt32LE(frames * 4, 40)
-  for (let i = 0; i < frames; i += 1) {
-    const sample = Math.round(Math.sin((2 * Math.PI * 440 * i) / rate) * 0.2 * 32767)
-    buf.writeInt16LE(sample, 44 + i * 4)
-    buf.writeInt16LE(sample, 46 + i * 4)
-  }
-  writeFileSync(file, buf)
 }
 
 function makeState() {

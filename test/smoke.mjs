@@ -597,3 +597,27 @@ test('attachAudio stores the slice through the attachment seam', async () => {
   assert.equal(composed.audio.attachment.attachmentId, 'sha256:4')
   assert.equal(composed.audio.attachment.name, 'slice.wav')
 })
+
+test('generated chrome tone wav carries the pcm header the capture path expects', async () => {
+  const { mkdtempSync, readFileSync, rmSync } = await import('node:fs')
+  const { tmpdir } = await import('node:os')
+  const { join } = await import('node:path')
+  const { writeToneWav } = await import('./browser-helpers.mjs')
+  const dir = mkdtempSync(join(tmpdir(), 'lt-tone-'))
+  const file = join(dir, 'tone.wav')
+  try {
+    writeToneWav(file, 2)
+    const buf = readFileSync(file)
+    assert.equal(buf.toString('ascii', 0, 4), 'RIFF')
+    assert.equal(buf.toString('ascii', 8, 12), 'WAVE')
+    assert.equal(buf.readUInt16LE(22), 2)
+    assert.equal(buf.readUInt32LE(24), 48000)
+    assert.equal(buf.readUInt16LE(34), 16)
+    assert.equal(buf.readUInt32LE(40), 48000 * 2 * 2 * 2)
+    let peak = 0
+    for (let i = 44; i + 1 < buf.length; i += 2) peak = Math.max(peak, Math.abs(buf.readInt16LE(i)) / 32768)
+    assert.ok(peak > 0.15 && peak <= 0.21)
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})

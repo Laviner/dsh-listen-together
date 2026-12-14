@@ -3,7 +3,7 @@
 // cleanup. Both the SMTC gate and the audio gate use one real player instead of
 // hand-written fakes.
 import { spawn, spawnSync } from 'node:child_process'
-import { existsSync } from 'node:fs'
+import { existsSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
@@ -68,6 +68,34 @@ export async function startToneServer(ports = [38720, 38721, 38722, 38723]) {
     server.kill()
   }
   throw new Error('could not start the tone HTTP server')
+}
+
+// A clean clone has no tracked WAV fixtures, so the Chrome scenario generates
+// its own audible source. Keep the format the capture path expects: 48 kHz,
+// stereo, 16-bit PCM.
+export function writeToneWav(file, seconds = 12) {
+  const rate = 48000
+  const frames = rate * seconds
+  const buffer = Buffer.alloc(44 + frames * 4)
+  buffer.write('RIFF', 0, 'ascii')
+  buffer.writeUInt32LE(36 + frames * 4, 4)
+  buffer.write('WAVE', 8, 'ascii')
+  buffer.write('fmt ', 12, 'ascii')
+  buffer.writeUInt32LE(16, 16)
+  buffer.writeUInt16LE(1, 20)
+  buffer.writeUInt16LE(2, 22)
+  buffer.writeUInt32LE(rate, 24)
+  buffer.writeUInt32LE(rate * 4, 28)
+  buffer.writeUInt16LE(4, 32)
+  buffer.writeUInt16LE(16, 34)
+  buffer.write('data', 36, 'ascii')
+  buffer.writeUInt32LE(frames * 4, 40)
+  for (let i = 0; i < frames; i += 1) {
+    const sample = Math.round(Math.sin((2 * Math.PI * 440 * i) / rate) * 0.2 * 32767)
+    buffer.writeInt16LE(sample, 44 + i * 4)
+    buffer.writeInt16LE(sample, 46 + i * 4)
+  }
+  writeFileSync(file, buffer)
 }
 
 export function launchBrowser({ browser, url, profile }) {
