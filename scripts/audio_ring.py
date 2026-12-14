@@ -142,9 +142,10 @@ def classify_error(exc: Exception) -> str:
 
 
 class Capture:
-    def __init__(self, buffer_seconds: int, fallback_mic: bool):
+    def __init__(self, buffer_seconds: int, fallback_mic: bool, simulate_error: str | None = None):
         self.ring = Ring(buffer_seconds)
         self.fallback_mic = fallback_mic
+        self.simulate_error = simulate_error
         self.source = "none"
         self.device_name = ""
         self.reason: str | None = None
@@ -163,6 +164,13 @@ class Capture:
             self.thread.join(timeout=2.0)
 
     def _run(self) -> None:
+        if self.simulate_error:
+            # Test hook: exercise the unavailable path on hardware that cannot
+            # produce a real Atmos / exclusive-mode failure.
+            self.reason = self.simulate_error
+            while not self.stop_event.is_set():
+                time.sleep(0.1)
+            return
         try:
             import pyaudiowpatch as pyaudio
         except Exception as exc:  # noqa: BLE001 - dependency may be missing on purpose
@@ -238,6 +246,7 @@ def write_wav(samples, path: Path) -> dict:
         handle.setframerate(TARGET_RATE)
         handle.writeframes(payload.tobytes())
     levels = dbfs(payload) or {"rms": -200.0, "peak": -200.0}
+    peak = float(abs(payload).max()) / 32768.0 if len(payload) else 0.0
     return {
         "path": str(path),
         "seconds": round(len(payload) / TARGET_RATE, 2),
@@ -246,6 +255,7 @@ def write_wav(samples, path: Path) -> dict:
         "channels": 1,
         "rms_dbfs": levels["rms"],
         "peak_dbfs": levels["peak"],
+        "peak": round(min(1.0, peak), 4),
     }
 
 
@@ -268,6 +278,7 @@ class Handler(BaseHTTPRequestHandler):
         capture: Capture = self.server.capture
         recent = capture.ring.tail(1.0)
         levels = dbfs(recent) or {"rms": -200.0, "peak": -200.0}
+        peak_ratio = min(1.0, float(abs(recent).max()) / 32768.0) if recent is not None and len(recent) else 0.0
         if levels["rms"] > SILENCE_DBFS:
             capture.silent_until = 0.0
         elif capture.silent_until == 0.0 and capture.ring.buffered() > TARGET_RATE:
@@ -287,6 +298,7 @@ class Handler(BaseHTTPRequestHandler):
             "buffer_seconds": round(capture.ring.size / TARGET_RATE, 2),
             "rms_dbfs": levels["rms"],
             "peak_dbfs": levels["peak"],
+            "peak": round(peak_ratio, 4),
             "silence_sec": silence_seconds,
             "fallback_mic": capture.fallback_mic,
             "audio_unavailable_reason": capture.reason,
@@ -315,17 +327,50 @@ class Handler(BaseHTTPRequestHandler):
             seconds = max(MIN_SNAPSHOT_SECONDS, min(MAX_SNAPSHOT_SECONDS, seconds))
             capture: Capture = self.server.capture
             samples = capture.ring.tail(seconds)
+            if capture.reason:
+                # No device means no audio, and a silent WAV would look like a
+                # successful capture to the caller.
+                self._reply(
+                    503,
+                    {
+                        "ok": False,
+                        "error": "audio_unavailable",
+                        "source": capture.source,
+                        "audio_unavailable_reason": capture.reason,
+                    },
+                )
+                return
             if len(samples) < TARGET_RATE:
                 self._reply(
                     409,
-                    {"ok": False, "error": "buffer_too_short", "buffered_sec": round(len(samples) / TARGET_RATE, 2)},
+                    {
+                        "ok": False,
+                        "error": "buffer_too_short",
+                        "buffered_sec": round(len(samples) / TARGET_RATE, 2),
+                        "source": capture.source,
+                        "audio_unavailable_reason": "buffer_too_short",
+                    },
+                )
+                return
+            recent = dbfs(capture.ring.tail(1.0)) or {"rms": -200.0, "peak": -200.0}
+            if recent["rms"] <= SILENCE_DBFS:
+                self._reply(
+                    409,
+                    {
+                        "ok": False,
+                        "error": "silent_stream",
+                        "rms_dbfs": recent["rms"],
+                        "peak_dbfs": recent["peak"],
+                        "source": capture.source,
+                        "audio_unavailable_reason": "silent_stream",
+                    },
                 )
                 return
             directory = clip_dir()
             name = f"clip-{time.strftime('%Y%m%d-%H%M%S')}-{os.getpid()}.wav"
             info = write_wav(samples, directory / name)
             prune_clips(directory)
-            info.update({"ok": True, "source": capture.source, "audio_unavailable_reason": capture.reason})
+            info.update({"ok": True, "source": capture.source, "audio_unavailable_reason": None})
             self._reply(200, info)
             return
         if parsed.path == "/stop":
@@ -355,11 +400,31 @@ def port_open(port: int) -> bool:
         return probe.connect_ex(("127.0.0.1", port)) == 0
 
 
+def write_tone(path: Path, seconds: float, rate: int = 48000, amplitude: int = 12000) -> None:
+    import numpy as np
+
+    count = max(1, int(rate * seconds))
+    payload = (np.sin(np.arange(count) * 2.0 * math.pi * 440.0 / rate) * amplitude).astype("<i2")
+    with wave.open(str(path), "wb") as handle:
+        handle.setnchannels(1)
+        handle.setsampwidth(2)
+        handle.setframerate(rate)
+        handle.writeframes(payload.tobytes())
+
+
+def run_write_tone(args) -> int:
+    target = Path(args.write_tone).expanduser()
+    target.parent.mkdir(parents=True, exist_ok=True)
+    write_tone(target, args.tone_seconds, amplitude=args.tone_amplitude)
+    print(json.dumps({"ok": True, "path": str(target), "seconds": args.tone_seconds, "amplitude": args.tone_amplitude}))
+    return 0
+
+
 def run_service(args) -> int:
     if port_open(args.port):
         print(json.dumps({"ok": False, "error": "port_in_use", "port": args.port}))
         return 0
-    capture = Capture(args.buffer_seconds, args.fallback_mic)
+    capture = Capture(args.buffer_seconds, args.fallback_mic, args.simulate_device_error)
     capture.start()
     try:
         server = Server(("127.0.0.1", args.port), capture, args.port)
@@ -529,11 +594,21 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--fallback-mic", action="store_true")
     parser.add_argument("--probe", action="store_true", help="open the loopback device once and report levels")
     parser.add_argument("--self-test", action="store_true", help="offline checks, no audio device needed")
+    parser.add_argument("--write-tone", metavar="PATH", help="write a 440 Hz test tone WAV and exit")
+    parser.add_argument("--tone-seconds", type=float, default=8.0)
+    parser.add_argument("--tone-amplitude", type=int, default=12000, help="0 writes silence, used by the gate")
+    parser.add_argument(
+        "--simulate-device-error",
+        choices=["atmos_bypass", "exclusive_mode"],
+        help="test hook: report a device error without touching hardware",
+    )
     args = parser.parse_args(argv)
     if args.self_test:
         return run_selftest(args)
     if args.probe:
         return run_probe(args)
+    if args.write_tone:
+        return run_write_tone(args)
     if args.service:
         return run_service(args)
     parser.print_help()

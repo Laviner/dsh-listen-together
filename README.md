@@ -70,13 +70,22 @@ python scripts/audio_ring.py --service --port 38651 --buffer-seconds 30
 
 | 端点 | 作用 |
 | --- | --- |
-| `GET /status` | 缓冲秒数、最近 1 秒 RMS/峰值 dBFS、静音秒数、降级原因 |
-| `GET /snapshot?seconds=20` | 切出最近 N 秒（5–30）WAV，返回路径、时长、电平 |
+| `GET /status` | 缓冲秒数、最近 1 秒 RMS/峰值（dBFS 与 0–1 比值）、静音秒数、降级原因 |
+| `GET /snapshot?seconds=20` | 切出最近 N 秒（5–30）WAV，返回路径、体积、时长、电平 |
 | `GET /stop` | 停止服务 |
 
-`--probe` 打开一次默认回环设备并报告设备与电平，用来排查「有声音但抓不到」。`--self-test` 不需要声卡，覆盖环形缓冲、重采样、声道对选择、错误分类和切片清理。
+`/snapshot` 只在真的抓到声音时落盘：
 
-回环端点空闲时不产生回调，所以刚启动的几秒 `buffered_sec` 是 0，`/snapshot` 返回 409 `buffer_too_short`；有声音播放后开始累积。
+| 情况 | 响应 | 文件 |
+| --- | --- | --- |
+| 正常 | 200，带 `path`、`bytes`、`peak` | 写 |
+| 缓冲不足 1 秒 | 409 `buffer_too_short` | 不写 |
+| 最近 1 秒静音 | 409 `silent_stream` | 不写 |
+| 设备不可用（Atmos 旁路、独占模式等） | 503 `audio_unavailable` + `audio_unavailable_reason` | 不写 |
+
+`--probe` 打开一次默认回环设备并报告设备与电平，用来排查「有声音但抓不到」。`--self-test` 不需要声卡，覆盖环形缓冲、重采样、声道对选择、错误分类和切片清理。`--write-tone` 和 `--simulate-device-error` 是给门用的测试钩子，后者只在没有真 Atmos 设备时验证降级响应，不碰硬件。
+
+回环端点空闲时不产生回调，所以刚启动的几秒 `buffered_sec` 是 0；有声音播放后开始累积。
 
 ## 结构
 
@@ -92,10 +101,13 @@ test/smoke.mjs        单元 + 契约测试
 ```powershell
 node --check index.js
 node test/smoke.mjs
-node test/check-smtc-selftest.mjs
+node test/check-smtc-selftest.mjs   # 真跑 powershell.exe：自检、窗口回退、空闲、耗时
+node test/check-audio-ring.mjs      # 真开回环：切片耗时、WAV 头、电平、静音与降级
 python scripts/audio_ring.py --self-test
 powershell -NoProfile -ExecutionPolicy Bypass -File scripts/smtc_now.ps1
 ```
+
+两道硬件门都会播放测试音，必须串行跑，否则互相抢同一个输出端点。窗口回退那条会在屏幕外开一个无任务的播放窗口，不弹对话框。
 
 `smtc_now.ps1` 正常输出一行 JSON：`active`、`source`（`smtc`/`window`/`none`）、`app`、`title`、`artist`、`album`、`status`、`position_sec`、`duration_sec`、`confidence`。没在播放时输出 `{"active":false,...}` 并带 `audio_unavailable_reason`，退出码仍是 0。
 

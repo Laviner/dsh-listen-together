@@ -24,6 +24,7 @@
 param(
     [switch]$SelfTest,
     [switch]$Probe,
+    [switch]$Trace,
     [string]$Tone,
     [int]$TimeoutMs = 800
 )
@@ -61,6 +62,20 @@ $AppNameMap = @{
 
 function Write-Payload([object]$Payload) {
     [Console]::Out.WriteLine(($Payload | ConvertTo-Json -Compress -Depth 6))
+}
+
+$script:TraceClock = [System.Diagnostics.Stopwatch]::StartNew()
+$script:TraceMarks = @()
+function Add-Trace([string]$Name) {
+    if (-not $Trace) { return }
+    $script:TraceMarks += [pscustomobject]@{ name = $Name; ms = [int]$script:TraceClock.ElapsedMilliseconds }
+}
+
+function Write-PayloadWithTrace([object]$Payload) {
+    if ($Trace) {
+        $Payload | Add-Member -NotePropertyName trace -NotePropertyValue (@($script:TraceMarks)) -Force
+    }
+    Write-Payload $Payload
 }
 
 function Split-TrackTitle([string]$RawTitle) {
@@ -125,8 +140,10 @@ function Get-SmtcTrack {
     $null = [Windows.Media.Control.GlobalSystemMediaTransportControlsSessionMediaProperties, Windows.Media.Control, ContentType = WindowsRuntime]
 
     $manager = Await-Op ([Windows.Media.Control.GlobalSystemMediaTransportControlsSessionManager]::RequestAsync()) ([Windows.Media.Control.GlobalSystemMediaTransportControlsSessionManager])
+    Add-Trace 'smtc-init'
     if ($null -eq $manager) { return $null }
     $sessions = @($manager.GetSessions())
+    Add-Trace 'smtc-sessions'
     if ($sessions.Count -eq 0) { return $null }
 
     $chosen = $null
@@ -378,14 +395,46 @@ public static class AudioProbe
 
 function Get-AudioProbeType {
     if ($null -ne $script:AudioProbeType) { return $script:AudioProbeType }
-    Add-Type -TypeDefinition $AudioProbeSource -Language CSharp -ErrorAction Stop | Out-Null
+    # Compiling the probe costs ~100 ms per run, so the DLL is cached under
+    # %TEMP% and keyed by a hash of the source. A cold cache compiles once.
+    $sha = [System.Security.Cryptography.SHA256]::Create()
+    try {
+        $hashBytes = $sha.ComputeHash([System.Text.Encoding]::UTF8.GetBytes($AudioProbeSource))
+        $hash = ([System.BitConverter]::ToString($hashBytes)).Replace('-', '').Substring(0, 16)
+    } finally {
+        $sha.Dispose()
+    }
+    $cacheDir = Join-Path $env:TEMP 'dsh-listen-together'
+    $cache = Join-Path $cacheDir ('AudioProbe-' + $hash + '.dll')
+    $assembly = $null
+    if (Test-Path -LiteralPath $cache) {
+        try { $assembly = [System.Reflection.Assembly]::LoadFile($cache) } catch { $assembly = $null }
+    }
+    if ($null -eq $assembly) {
+        New-Item -ItemType Directory -Path $cacheDir -Force | Out-Null
+        try {
+            Add-Type -TypeDefinition $AudioProbeSource -Language CSharp -OutputAssembly $cache -ErrorAction Stop | Out-Null
+            $assembly = [System.Reflection.Assembly]::LoadFile($cache)
+        } catch {
+            Add-Type -TypeDefinition $AudioProbeSource -Language CSharp -ErrorAction Stop | Out-Null
+        }
+    }
+    if ($null -ne $assembly) {
+        $compiledType = $assembly.GetType('AudioProbe')
+        if ($null -ne $compiledType) {
+            $script:AudioProbeType = $compiledType
+            Add-Trace 'csharp'
+            return $compiledType
+        }
+    }
     # Add-Type loads the type into a dynamic assembly; resolving it by the
     # [AudioProbe] literal fails inside the same PowerShell 5.1 script, so scan
     # the loaded assemblies and hand back the Type object.
-    foreach ($assembly in [System.AppDomain]::CurrentDomain.GetAssemblies()) {
-        $found = $assembly.GetType('AudioProbe', $false)
+    foreach ($loadedAssembly in [System.AppDomain]::CurrentDomain.GetAssemblies()) {
+        $found = $loadedAssembly.GetType('AudioProbe', $false)
         if ($null -ne $found) {
             $script:AudioProbeType = $found
+            Add-Trace 'csharp'
             return $found
         }
     }
@@ -417,8 +466,11 @@ function Get-WindowTrack([object[]]$AudioSessions) {
     if ($audiblePids.Count -eq 0) { return $null }
 
     $candidates = @()
-    foreach ($process in Get-Process -ErrorAction SilentlyContinue) {
-        if (-not $audiblePids.ContainsKey($process.Id)) { continue }
+    # Fetching every process costs ~100 ms; the audible pids are the only ones
+    # that can win, so look those up directly.
+    foreach ($targetPid in @($audiblePids.Keys)) {
+        $process = $null
+        try { $process = [System.Diagnostics.Process]::GetProcessById([int]$targetPid) } catch { continue }
         $rawTitle = ''
         try { $rawTitle = [string]$process.MainWindowTitle } catch { continue }
         if ([string]::IsNullOrWhiteSpace($rawTitle)) { continue }
@@ -553,12 +605,16 @@ try {
 } catch {
     $smtcNote = 'smtc_error'
 }
+Add-Trace 'smtc-done'
 
 if ($null -eq $track) {
     try {
+        Add-Trace 'probe-begin'
         $sessions = @(Get-AudioSessions | Where-Object { $_.state -eq 1 })
+        Add-Trace 'probe-done'
         if ($sessions.Count -gt 0) {
             $track = Get-WindowTrack $sessions
+            Add-Trace 'window-done'
             if ($null -eq $track -and $null -eq $smtcNote) { $smtcNote = 'no_audible_window' }
         } elseif ($null -eq $smtcNote) {
             $smtcNote = 'no_active_audio_session'
@@ -568,10 +624,11 @@ if ($null -eq $track) {
     }
 }
 
+Add-Trace 'write'
 if ($null -eq $track) {
-    Write-Payload (New-EmptyTrack $smtcNote)
+    Write-PayloadWithTrace (New-EmptyTrack $smtcNote)
     exit 0
 }
 
-Write-Payload $track
+Write-PayloadWithTrace $track
 exit 0

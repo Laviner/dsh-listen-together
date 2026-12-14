@@ -34,7 +34,7 @@
     },
     {
       "id": "g-ps-selftest",
-      "title": "SMTC 脚本自检：标题解析与 WASAPI 会话探测",
+      "title": "SMTC 端到端：自检、中文窗口回退、空闲契约与耗时 < 800ms",
       "cmd": "node test/check-smtc-selftest.mjs",
       "expect": "exit0"
     },
@@ -46,10 +46,14 @@
     },
     {
       "id": "g-py-selftest",
-      "title": "环形缓冲、重采样、降级分类与切片清理自检",
-      "cmd": "python scripts/audio_ring.py --self-test",
+      "title": "实机回环：切片耗时、WAV 头、电平、静音与降级路径",
+      "cmd": "node test/check-audio-ring.mjs",
       "expect": "exit0"
     }
   ],
-  "ignore": []
+  "concurrency": 1,
+  "ignore": [
+    "test/_debug*.mjs",
+    "gate-*.json"
+  ]
 }
