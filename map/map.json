@@ -1,0 +1,55 @@
+{
+  "schemaVersion": 1,
+  "project": "dsh-listen-together",
+  "root": "dsh-listen-together",
+  "roots": [
+    {
+      "id": "repo",
+      "path": "."
+    }
+  ],
+  "modules": [
+    {
+      "id": "dsh-listen-together",
+      "parent": null,
+      "root": "repo",
+      "type": "root",
+      "title": {
+        "zh": "dsh-listen-together"
+      },
+      "intent": "这个项目的功能总图。点开子模块看它负责什么、连着谁。",
+      "impact_hint": "根容器，本身没有代码；改动只会在子模块里发生。",
+      "state": "active"
+    },
+    {
+      "id": "dsh-listen-together.dsh-listen-together",
+      "parent": "dsh-listen-together",
+      "root": "repo",
+      "type": "code",
+      "title": {
+        "zh": "DSH 伴听插件：listen_now 工具、SMTC 曲目识别、WASAPI 环形缓冲"
+      },
+      "intent": "插件入口、SMTC 曲目识别脚本、WASAPI 回环切片服务和它们的实机门；坏掉会让 /listen 说不出当前在放什么或切不出音频。",
+      "impact_hint": "改插件入口影响工具与投递策略；改识别脚本影响曲目识别；改音频服务影响切片契约；改测试门影响验收。",
+      "paths": [
+        "index.js",
+        "scripts/",
+        "test/",
+        "docs/",
+        "README.md"
+      ],
+      "state": "active",
+      "audit": {
+        "component": "dsh-listen-together",
+        "gates": [
+          "g-index-syntax",
+          "g-index-tests",
+          "g-ps-selftest",
+          "g-py-syntax",
+          "g-py-selftest"
+        ]
+      }
+    }
+  ],
+  "edges": []
+}

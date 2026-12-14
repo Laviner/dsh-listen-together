@@ -1,0 +1,36 @@
+{
+  "version": 1,
+  "rules": [
+    {
+      "type": "gate-required",
+      "severity": "error"
+    },
+    {
+      "type": "deprecated-no-incoming",
+      "severity": "error"
+    },
+    {
+      "type": "acyclic",
+      "severity": "error",
+      "kinds": [
+        "call",
+        "dataflow"
+      ]
+    },
+    {
+      "type": "layer-direction",
+      "severity": "error",
+      "layers": []
+    },
+    {
+      "type": "forbid-dependency",
+      "severity": "error",
+      "pairs": []
+    },
+    {
+      "type": "max-children",
+      "severity": "warn",
+      "limit": 12
+    }
+  ]
+}
